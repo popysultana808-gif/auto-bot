@@ -492,9 +492,14 @@ def add_notification(user_id: int, title: str, message: str):
     except Exception as e:
         logger.warning(f"add_notification error: {e}")
 async def broadcast_stock_restock_alert(bot, prod_id: int, prod_name: str, added_qty: int, total_stock: int, price: float, cat_name: str = ""):
-    """Sends an automatic restock alert to all registered bot users in the background."""
+    """Sends an automatic restock alert to all registered bot users if enabled in admin settings."""
     if not bot or added_qty <= 0:
         return
+    # Check if restock broadcast alert is enabled in admin settings (default: ON)
+    if str(get_setting("restock_alert_enabled", "1")).strip().lower() in ("0", "false", "off", "no"):
+        logger.info(f"Restock broadcast skipped for '{prod_name}' (disabled in admin settings).")
+        return
+
     try:
         conn = get_db()
         c = conn.cursor()
@@ -511,7 +516,7 @@ async def broadcast_stock_restock_alert(bot, prod_id: int, prod_name: str, added
         return
 
     cat_line = f"📂 <b>Category:</b> {html.escape(cat_name)}\n" if cat_name else ""
-    alert_text = (
+    default_alert = (
         "🚨 <b>NEW STOCK ADDED!</b> 🚨\n"
         "────────────────────────\n"
         f"📦 <b>Product:</b> {html.escape(prod_name)}\n"
@@ -520,12 +525,27 @@ async def broadcast_stock_restock_alert(bot, prod_id: int, prod_name: str, added
         f"📊 <b>Available Now:</b> {total_stock} pcs\n"
         f"💰 <b>Price:</b> ৳{price:.2f} / pc\n"
         "────────────────────────\n"
-        "⚡ <i>স্টক শেষ হওয়ার আগেই এখনই অর্ডার করুন!</i>"
+        "⚡ <i>স্টক শেষ হওয়ার আগেই এখনই অর্ডার করুন!</i>"
     )
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton("🛒 Buy Now", callback_data=f"prod_{prod_id}")]
-    ])
+    custom_tpl = str(get_setting("msg_restock_alert", "")).strip()
+    if custom_tpl:
+        try:
+            alert_text = (
+                custom_tpl
+                .replace("{product}", html.escape(prod_name))
+                .replace("{category}", html.escape(cat_name or "General"))
+                .replace("{added}", str(added_qty))
+                .replace("{total}", str(total_stock))
+                .replace("{price}", f"{price:.2f}")
+            )
+        except Exception:
+            alert_text = default_alert
+    else:
+        alert_text = default_alert
 
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton("🛒 Buy Now", callback_data=f"usr_prod_{prod_id}")]
+    ])
     sent_count = 0
     for uid in user_ids:
         try:
@@ -3352,38 +3372,21 @@ def generate_excel_delivery(items: List[str], product_name: str, receipt_no: str
         bottom=Side(style='thin', color='D9D9D9')
     )
 
-    headers = ["SL", "Product", "Email / Username", "Password", "Token / Session / Key", "Full Raw String", "Delivery Date"]
+    headers = [f"{product_name} ({len(items)} pcs)"]
     ws.append(headers)
-    for col_num in range(1, len(headers) + 1):
-        cell = ws.cell(row=1, column=col_num)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
+    cell = ws.cell(row=1, column=1)
+    cell.fill = header_fill
+    cell.font = header_font
+    cell.alignment = Alignment(horizontal="left", vertical="center")
 
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
     for idx, item in enumerate(items, start=1):
-        delim = "|" if "|" in item else ":"
-        parts = [p.strip() for p in item.split(delim) if p.strip()]
-        email = parts[0] if len(parts) >= 1 else item
-        pwd = parts[1] if len(parts) >= 2 else ""
-        token = parts[2] if len(parts) >= 3 else ""
-        row_data = [idx, product_name, email, pwd, token, item, now_str]
-        ws.append(row_data)
-        row_idx = idx + 1
-        for c in range(1, len(row_data) + 1):
-            cell = ws.cell(row=row_idx, column=c)
-            cell.font = data_font
-            cell.border = thin_border
-            if c in (1, 7):
-                cell.alignment = Alignment(horizontal="center", vertical="center")
+        ws.append([item.strip()])
+        data_cell = ws.cell(row=idx + 1, column=1)
+        data_cell.font = data_font
+        data_cell.border = thin_border
+        data_cell.alignment = Alignment(horizontal="left", vertical="center")
 
-    ws.column_dimensions['A'].width = 6
-    ws.column_dimensions['B'].width = 22
-    ws.column_dimensions['C'].width = 32
-    ws.column_dimensions['D'].width = 20
-    ws.column_dimensions['E'].width = 45
-    ws.column_dimensions['F'].width = 50
-    ws.column_dimensions['G'].width = 22
+    ws.column_dimensions['A'].width = 90
 
     bio = io.BytesIO()
     wb.save(bio)
@@ -3588,63 +3591,6 @@ def generate_pdf_receipt(
 def format_credentials_card(items: List[str], prod_name: str, cat_name: str) -> str:
     """Formats credentials with one-tap copy code blocks."""
     is_proxy = "PROXY" in cat_name.upper() or "PROXY" in prod_name.upper()
-    lines = []
-
-    if is_proxy:
-        lines.append("✅ <b>Proxy Delivered!</b>")
-        lines.append(f"🌐 <b>{prod_name}</b>")
-        lines.append("────────────────────────")
-        for idx, item in enumerate(items, start=1):
-            parts = [p.strip() for p in item.replace("@", ":").split(":") if p.strip()]
-            if len(parts) >= 4:
-                host, port, u_name, pwd = parts[0], parts[1], parts[2], parts[3]
-            elif len(parts) == 2:
-                host, port = parts[0], parts[1]
-                u_name, pwd = "N/A", "N/A"
-            else:
-                host, port, u_name, pwd = item, "N/A", "N/A", "N/A"
-
-            if len(items) > 1:
-                lines.append(f"🌐 <b>Proxy #{idx}</b>")
-            lines.append(f"🖥️ <b>Host</b>     : <code>{host}</code>")
-            lines.append(f"🔌 <b>Port</b>     : <code>{port}</code>")
-            lines.append(f"👤 <b>Username</b> : <code>{u_name}</code>")
-            lines.append(f"🔐 <b>Password</b> : <code>{pwd}</code>")
-            lines.append(f"📋 <b>Full</b>     : <code>{item}</code>")
-            if idx < len(items):
-                lines.append("")
-    else:
-        lines.append("✅ <b>Service Delivered!</b>")
-        lines.append(f"🛡️ <b>{prod_name}</b>")
-        lines.append("────────────────────────")
-        for idx, item in enumerate(items, start=1):
-            delim = "|" if "|" in item else ":"
-            parts = [p.strip() for p in item.split(delim) if p.strip()]
-            if len(parts) >= 2:
-                email, pwd = parts[0], parts[1]
-                if len(items) > 1:
-                    lines.append(f"📦 <b>Item #{idx}</b>")
-                lines.append(f"📧 <b>Email / User</b> : <code>{email}</code>")
-                lines.append(f"🔐 <b>Password</b>     : <code>{pwd}</code>")
-                if len(parts) >= 3:
-                    tok = parts[2]
-                    tok_disp = tok[:100] + "..." if len(tok) > 100 else tok
-                    lines.append(f"🎟️ <b>Token / Session</b> : <code>{tok_disp}</code>")
-            else:
-                if len(items) > 1:
-                    lines.append(f"🔑 <b>Key / Code #{idx}</b>")
-                item_disp = item[:100] + "..." if len(item) > 100 else item
-                lines.append(f"🎟️ <b>Key / Code</b> : <code>{item_disp}</code>")
-            if idx < len(items):
-                lines.append("")
-
-    lines.append("────────────────────────")
-    lines.append("💡 <i>Tap any value above to copy in one click</i>")
-    return "\n".join(lines)
-
-def format_credentials_card(items: List[str], prod_name: str, cat_name: str) -> str:
-    """Formats credentials with one-tap copy code blocks."""
-    is_proxy = "PROXY" in cat_name.upper() or "PROXY" in prod_name.upper()
     is_mail = "MAIL" in cat_name.upper() or "HOTMAIL" in prod_name.upper() or "OUTLOOK" in prod_name.upper()
     lines = []
 
@@ -3711,6 +3657,16 @@ def format_credentials_card(items: List[str], prod_name: str, cat_name: str) -> 
     lines.append("────────────────────────")
     lines.append("💡 <i>Tap any value above to copy</i>")
     return "\n".join(lines)
+
+
+async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not user or not update.message or not update.message.text:
+        return
+    text = update.message.text
+    if not is_admin(user.id):
+        return
+    state, sdata = get_user_state(user.id)
 
 
 
@@ -4355,7 +4311,8 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
                 parse_mode=ParseMode.HTML,
             )
             return
-        await render_purchase_summary(query, prod_id, quantity=1, edit=True)
+        is_alert_msg = "NEW STOCK ADDED" in (query.message.text or "")
+        await render_purchase_summary(query, prod_id, quantity=1, edit=not is_alert_msg)
         return
 
     if data.startswith("calc_add_"):
@@ -4509,8 +4466,8 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         tok_key = data.replace("tool_stop_mail_", "", 1)
         _LIVE_TOOL_STOP.add(tok_key)
         cur_txt = query.message.text_html or query.message.text or "✉️ Outlook / Hotmail OTP"
-        if "অটো-আপডেট বন্ধ করা হয়েছে" not in cur_txt:
-            cur_txt += "\n⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>"
+        if "অটো-আপডেট বন্ধ করা হয়েছে" not in cur_txt:
+            cur_txt += "\n⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>"
         try:
             await query.edit_message_text(cur_txt, parse_mode=ParseMode.HTML, reply_markup=_build_mail_live_kb(tok_key, live=False))
         except Exception:
@@ -4525,7 +4482,7 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         _LIVE_TOOL_STOP.discard(tok_key)
         raw_str = _TOOL_CACHE.get(tok_key)
         if not raw_str:
-            await query.message.reply_text("⚠️ সেশন শেষ হয়ে গেছে। অনুগ্রহ করে মেইল স্ট্রিংটি আবার পেস্ট করুন।")
+            await query.message.reply_text("⚠️ সেশন শেষ হয়ে গেছে। অনুগ্রহ করে মেইল স্ট্রিংটি আবার পেস্ট করুন।")
             return
         res = await asyncio.to_thread(fetch_outlook_otp, raw_str)
         now_t = datetime.datetime.now().strftime("%I:%M:%S %p")
@@ -4556,9 +4513,9 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         raw_sec = _TOOL_CACHE.get(tok_key)
         parsed_codes = generate_universal_2fa_codes(raw_sec) if raw_sec else None
         if parsed_codes:
-            new_txt = _format_2fa_live_text(parsed_codes, live_active=False, note="⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>")
+            new_txt = _format_2fa_live_text(parsed_codes, live_active=False, note="⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>")
         else:
-            new_txt = (query.message.text_html or "🔑 2FA Authenticator") + "\n⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>"
+            new_txt = (query.message.text_html or "🔑 2FA Authenticator") + "\n⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>"
         try:
             await query.edit_message_text(new_txt, parse_mode=ParseMode.HTML, reply_markup=_build_2fa_live_kb(tok_key, live=False))
         except Exception:
@@ -4573,7 +4530,7 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         _LIVE_TOOL_STOP.discard(tok_key)
         raw_sec = _TOOL_CACHE.get(tok_key)
         if not raw_sec:
-            await query.message.reply_text("⚠️ সেশন শেষ হয়ে গেছে। অনুগ্রহ করে 2FA Secret Key আবার দিন।")
+            await query.message.reply_text("⚠️ সেশন শেষ হয়ে গেছে। অনুগ্রহ করে 2FA Secret Key আবার দিন।")
             return
         parsed_codes = generate_universal_2fa_codes(raw_sec)
         if parsed_codes:
@@ -4669,7 +4626,7 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         o = c.fetchone()
         conn.close()
         if not o:
-            await query.message.reply_text("❌ অর্ডার পাওয়া যায়নি।")
+            await query.message.reply_text("❌ অর্ডার পাওয়া যায়নি।")
             return
         if o["delivered_data"]:
             raw_deliv = o["delivered_data"]
@@ -4678,7 +4635,16 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             except Exception:
                 items = [ln for ln in raw_deliv.splitlines() if ln.strip()]
             card = format_credentials_card(items, o["product_name"], o["category_name"] or "Service")
-            await query.message.reply_text(f"🧾 <b>Receipt:</b> <code>{o['receipt_no']}</code>\n\n{card}", parse_mode=ParseMode.HTML)
+            full_msg = f"🧾 <b>Receipt:</b> <code>{o['receipt_no']}</code>\n\n{card}"
+            if len(full_msg) <= 4000 and len(items) <= 10:
+                await query.message.reply_text(full_msg, parse_mode=ParseMode.HTML)
+            else:
+                excel_bio = generate_excel_delivery(items, o["product_name"], o["receipt_no"])
+                await query.message.reply_document(
+                    document=InputFile(excel_bio, filename=f"Order_{o['receipt_no']}.xlsx"),
+                    caption=f"🧾 <b>Receipt:</b> <code>{o['receipt_no']}</code>\n📦 <b>{html.escape(o['product_name'])}</b> ({len(items)} pcs)",
+                    parse_mode=ParseMode.HTML,
+                )
         else:
             await query.message.reply_text(
                 f"🧾 <b>Receipt:</b> <code>{o['receipt_no']}</code>\n"
@@ -4693,7 +4659,6 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         if is_admin(user_id):
             await handle_admin_callbacks(query, data, context)
         return
-
 # ------------------------------------------------------------------------------
 # 9. PRODUCT CARD & PURCHASE ENGINE
 # ------------------------------------------------------------------------------
@@ -5448,9 +5413,180 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         c.execute("SELECT id, name FROM categories ORDER BY position ASC, id ASC")
         cats = c.fetchall()
         conn.close()
+        alert_on = str(get_setting("restock_alert_enabled", "1")).strip().lower() not in ("0", "false", "off", "no")
+        alert_btn_lbl = "🔔 Stock Alert: ON ✅" if alert_on else "🔕 Stock Alert: OFF ❌"
         kb = [[InlineKeyboardButton(cat["name"], callback_data=f"adm_stk_step2_sub_{cat['id']}")] for cat in cats]
+        kb.append([InlineKeyboardButton("📊 Stock Dashboard (View / Search / Delete)", callback_data="adm_stk_dash_0")])
+        kb.append([
+            InlineKeyboardButton(alert_btn_lbl, callback_data="adm_stk_toggle_alert"),
+            InlineKeyboardButton("✏️ Edit Alert Msg", callback_data="adm_stk_alert_msg_view"),
+        ])
         kb.append([InlineKeyboardButton("< Back to Dashboard", callback_data="adm_root")])
         await query.edit_message_text("📥 <b>[Add Stock — ধাপ ১]</b>\nক্যাটাগরি সিলেক্ট করুন:", parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb)))
+        return
+
+    if data == "adm_stk_toggle_alert":
+        cur_on = str(get_setting("restock_alert_enabled", "1")).strip().lower() not in ("0", "false", "off", "no")
+        new_val = "0" if cur_on else "1"
+        set_setting("restock_alert_enabled", new_val)
+        await query.answer(f"Stock Added Alert {'চালু (ON) ✅' if new_val == '1' else 'বন্ধ (OFF) ❌'} করা হয়েছে!", show_alert=True)
+        await handle_admin_callbacks(query, "adm_stk_step1_cats", context)
+        return
+
+    if data == "adm_stk_alert_msg_view":
+        cur_tpl = str(get_setting("msg_restock_alert", "")).strip()
+        status_txt = "✅ <b>কাস্টম মেসেজ সেট করা আছে</b>" if cur_tpl else "⚪ <b>ডিফল্ট মেসেজ চালু আছে</b>"
+        prev_blk = f"\n\n📄 <b>বর্তমান কাস্টম মেসেজ:</b>\n<pre>{html.escape(cur_tpl[:800])}</pre>" if cur_tpl else ""
+        kb = [[InlineKeyboardButton("✏️ Edit Stock Alert Message", callback_data="adm_stk_alert_msg_set")]]
+        if cur_tpl:
+            kb.append([InlineKeyboardButton("🔄 Reset to Default", callback_data="adm_stk_alert_msg_reset")])
+        kb.append([InlineKeyboardButton("< Back to Add Stock", callback_data="adm_stk_step1_cats")])
+        await query.edit_message_text(
+            f"🔔 <b>Stock Added Notification Message</b>\n"
+            f"─────────────────────────────\n"
+            f"📌 অবস্থা: {status_txt}\n"
+            f"🧩 <b>ব্যবহারযোগ্য ভ্যারিয়েবল:</b>\n"
+            f"<code>{{product}}</code>, <code>{{category}}</code>, <code>{{added}}</code>, <code>{{total}}</code>, <code>{{price}}</code>"
+            f"{prev_blk}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=colorize_markup(InlineKeyboardMarkup(kb)),
+        )
+        return
+
+    if data == "adm_stk_alert_msg_set":
+        set_user_state(user_id, "ADMIN_WAITING_RESTOCK_MSG", {})
+        await query.message.reply_text(
+            "✏️ <b>নতুন Stock Added নোটিফিকেশন মেসেজটি লিখে পাঠান:</b>\n\n"
+            "🧩 <b>ভ্যারিয়েবল (প্রয়োজন হলে ব্যবহার করুন):</b>\n"
+            "• <code>{product}</code> — প্রোডাক্টের নাম\n"
+            "• <code>{category}</code> — ক্যাটাগরির নাম\n"
+            "• <code>{added}</code> — নতুন যোগ হওয়া স্টক সংখ্যা\n"
+            "• <code>{total}</code> — মোট বর্তমান স্টক\n"
+            "• <code>{price}</code> — প্রতি পিসের দাম",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    if data == "adm_stk_alert_msg_reset":
+        set_setting("msg_restock_alert", "")
+        await handle_admin_callbacks(query, "adm_stk_alert_msg_view", context)
+        return
+
+    if data.startswith("adm_stk_dash_"):
+        page = int(data.split("_")[3])
+        limit = 8
+        offset = page * limit
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) as total_p FROM products")
+        total_p = c.fetchone()["total_p"]
+        c.execute("SELECT COUNT(*) as total_s FROM stock WHERE is_sold = 0")
+        total_unsold = c.fetchone()["total_s"]
+        c.execute("""
+            SELECT p.id, p.name, s.name as sub_name, COUNT(st.id) as stk_cnt
+            FROM products p
+            JOIN subcategories s ON p.subcategory_id = s.id
+            LEFT JOIN stock st ON p.id = st.product_id AND st.is_sold = 0
+            GROUP BY p.id, p.name, s.name
+            ORDER BY stk_cnt DESC, p.id ASC
+            LIMIT ? OFFSET ?
+        """, (limit, offset))
+        prods = c.fetchall()
+        conn.close()
+
+        txt = (
+            "📊 <b>Stock Dashboard (স্টক ড্যাশবোর্ড)</b>\n"
+            "─────────────────────────────\n"
+            f"📦 মোট প্রোডাক্ট ভ্যারিয়েন্ট: <b>{total_p}</b> টি\n"
+            f"🟢 মোট অবিক্রীত স্টক: <b>{total_unsold}</b> pcs\n\n"
+            "যেকোনো প্রোডাক্টে ক্লিক করে ভেতরের স্টক দেখুন ও ডিলিট করুন:"
+        )
+        kb = []
+        for p in prods:
+            lbl = f"📦 {p['sub_name']} — {p['name']} ({p['stk_cnt']} pcs)"
+            kb.append([InlineKeyboardButton(lbl[:55], callback_data=f"adm_stk_items_{p['id']}_0")])
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"adm_stk_dash_{page - 1}"))
+        if (offset + limit) < total_p:
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"adm_stk_dash_{page + 1}"))
+        if nav:
+            kb.append(nav)
+        kb.append([InlineKeyboardButton("🔍 Search & Delete Stock Item", callback_data="adm_stk_search_start")])
+        kb.append([InlineKeyboardButton("< Back to Add Stock", callback_data="adm_stk_step1_cats")])
+        await query.edit_message_text(txt, parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb)))
+        return
+
+    if data.startswith("adm_stk_items_"):
+        parts = data.split("_")
+        prod_id = int(parts[3])
+        page = int(parts[4])
+        limit = 8
+        offset = page * limit
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT p.name as prod_name, s.name as sub_name FROM products p JOIN subcategories s ON p.subcategory_id = s.id WHERE p.id = ?", (prod_id,))
+        pmeta = c.fetchone()
+        c.execute("SELECT COUNT(*) as cnt FROM stock WHERE product_id = ? AND is_sold = 0", (prod_id,))
+        total_items = c.fetchone()["cnt"]
+        c.execute("SELECT * FROM stock WHERE product_id = ? AND is_sold = 0 ORDER BY id ASC LIMIT ? OFFSET ?", (prod_id, limit, offset))
+        rows = c.fetchall()
+        conn.close()
+
+        title = f"{pmeta['sub_name']} — {pmeta['prod_name']}" if pmeta else f"Product #{prod_id}"
+        total_pages = max(1, (total_items + limit - 1) // limit)
+        txt = (
+            f"📦 <b>{html.escape(title)}</b>\n"
+            f"─────────────────────────────\n"
+            f"📊 অবিক্রীত স্টক: <b>{total_items} pcs</b> | পেজ: <b>{page + 1}/{total_pages}</b>\n\n"
+        )
+        kb = []
+        if not rows:
+            txt += "<i>এই প্রোডাক্টে বর্তমানে কোনো অবিক্রীত স্টক নেই।</i>"
+        else:
+            for idx, r in enumerate(rows, start=offset + 1):
+                r_keys = r.keys()
+                raw_val = str(r["data"] if "data" in r_keys else (r["content"] if "content" in r_keys else (r["account_data"] if "account_data" in r_keys else ""))).strip()
+                short_preview = raw_val[:34] + ("..." if len(raw_val) > 34 else "")
+                txt += f"<b>{idx}.</b> <code>{html.escape(raw_val[:55])}</code>\n"
+                kb.append([InlineKeyboardButton(f"🗑️ #{idx} | {short_preview}", callback_data=f"adm_stk_delitem_{r['id']}_{prod_id}_{page}")])
+
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("⬅️ Prev", callback_data=f"adm_stk_items_{prod_id}_{page - 1}"))
+        if (offset + limit) < total_items:
+            nav.append(InlineKeyboardButton("Next ➡️", callback_data=f"adm_stk_items_{prod_id}_{page + 1}"))
+        if nav:
+            kb.append(nav)
+        kb.append([InlineKeyboardButton("🔍 Search in Stock", callback_data="adm_stk_search_start")])
+        kb.append([InlineKeyboardButton("< Back to Stock Dashboard", callback_data="adm_stk_dash_0")])
+        await query.edit_message_text(txt, parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb)))
+        return
+
+    if data.startswith("adm_stk_delitem_"):
+        parts = data.split("_")
+        stk_id = int(parts[3])
+        prod_id = int(parts[4])
+        page = int(parts[5])
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("DELETE FROM stock WHERE id = ?", (stk_id,))
+        conn.commit()
+        conn.close()
+        await query.answer("🗑️ স্টক আইটেমটি ডিলিট করা হয়েছে!", show_alert=False)
+        if prod_id == 0:
+            await query.edit_message_text("✅ সার্চ করা স্টক আইটেমটি সফলভাবে ডিলিট করা হয়েছে।")
+        else:
+            await handle_admin_callbacks(query, f"adm_stk_items_{prod_id}_{page}", context)
+        return
+
+    if data == "adm_stk_search_start":
+        set_user_state(user_id, "ADMIN_WAITING_STOCK_SEARCH", {})
+        await query.message.reply_text(
+            "🔍 <b>স্টক সার্চ ও ডিলিট:</b>\n"
+            "আপনি যে অ্যাকাউন্ট বা জিমেইলটি খুঁজতে/ডিলিট করতে চান তার সম্পূর্ণ বা আংশিক অংশ লিখে পাঠান (যেমন: <code>user123@hotmail.com</code> বা <code>user123</code>):",
+            parse_mode=ParseMode.HTML,
+        )
         return
 
     if data.startswith("adm_stk_step2_sub_"):
@@ -5462,57 +5598,60 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         c.execute("SELECT id, name FROM subcategories WHERE category_id = ? ORDER BY position ASC, id ASC", (cat_id,))
         subs = c.fetchall()
         conn.close()
-
         cat_name = cat_row["name"] if cat_row else "Category"
-        kb = []
-        row = []
-        for s in subs:
-            row.append(InlineKeyboardButton(s["name"], callback_data=f"adm_stk_step3_prod_{s['id']}"))
-            if len(row) == 2:
-                kb.append(row)
-                row = []
-        if row:
-            kb.append(row)
-        kb.append([InlineKeyboardButton("< Back", callback_data="adm_stk_step1_cats")])
-        await query.edit_message_text(f"📥 <b>[Add Stock — ধাপ ২]</b>\n<b>{cat_name}</b> ➔ ব্র্যান্ড সিলেক্ট করুন:", parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb)))
+        kb = [[InlineKeyboardButton(f"📁 {s['name']}", callback_data=f"adm_stk_step3_prod_{s['id']}")] for s in subs]
+        kb.append([InlineKeyboardButton("< Back to Categories", callback_data="adm_stk_step1_cats")])
+        await query.edit_message_text(
+            f"📥 <b>[Add Stock — ধাপ ২]</b>\nক্যাটাগরি: <b>{html.escape(cat_name)}</b>\n\nএবার ব্র্যান্ড সিলেক্ট করুন:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=colorize_markup(InlineKeyboardMarkup(kb)),
+        )
         return
 
     if data.startswith("adm_stk_step3_prod_"):
         sub_id = int(data.split("_")[4])
         conn = get_db()
         c = conn.cursor()
-        c.execute("""
-        SELECT s.name as sub_name, s.category_id, c.name as cat_name
-        FROM subcategories s
-        JOIN categories c ON s.category_id = c.id
-        WHERE s.id = ?
-        """, (sub_id,))
+        c.execute("SELECT s.name as sub_name, s.category_id, c.name as cat_name FROM subcategories s JOIN categories c ON s.category_id = c.id WHERE s.id = ?", (sub_id,))
         meta = c.fetchone()
-        c.execute("SELECT id, name, price_bdt FROM products WHERE subcategory_id = ? ORDER BY id ASC", (sub_id,))
+        c.execute("""
+            SELECT p.id, p.name, p.price_bdt, COUNT(st.id) as stk_cnt
+            FROM products p
+            LEFT JOIN stock st ON p.id = st.product_id AND st.is_sold = 0
+            WHERE p.subcategory_id = ?
+            GROUP BY p.id, p.name, p.price_bdt
+            ORDER BY p.id ASC
+        """, (sub_id,))
         prods = c.fetchall()
         conn.close()
-
-        title = f"{meta['cat_name']} ➔ {meta['sub_name']}" if meta else "Select Variant"
-        kb = [[InlineKeyboardButton(f"📦 {p['name']} ({format_price(p['price_bdt'])} Tk)", callback_data=f"adm_stk_step4_upload_{p['id']}")] for p in prods]
+        brand_name = meta["sub_name"] if meta else "Brand"
         back_cat = meta["category_id"] if meta else 1
-        kb.append([InlineKeyboardButton("< Back", callback_data=f"adm_stk_step2_sub_{back_cat}")])
-        await query.edit_message_text(f"📥 <b>[Add Stock — ধাপ ৩]</b>\n<b>{title}</b> ➔ প্যাকেজ সিলেক্ট করুন:", parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb)))
+        kb = [
+            [InlineKeyboardButton(f"📦 {p['name']} ({format_price(p['price_bdt'])} Tk) — [Stock: {p['stk_cnt']}]", callback_data=f"adm_stk_step4_add_{p['id']}")]
+            for p in prods
+        ]
+        kb.append([InlineKeyboardButton("< Back to Brands", callback_data=f"adm_stk_step2_sub_{back_cat}")])
+        await query.edit_message_text(
+            f"📥 <b>[Add Stock — ধাপ ৩]</b>\nব্র্যান্ড: <b>{html.escape(brand_name)}</b>\n\nযে প্যাকেজে স্টক যোগ করবেন সেটি সিলেক্ট করুন:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=colorize_markup(InlineKeyboardMarkup(kb)),
+        )
         return
 
-    if data.startswith("adm_stk_step4_upload_"):
+    if data.startswith("adm_stk_step4_add_"):
         prod_id = int(data.split("_")[4])
         conn = get_db()
         c = conn.cursor()
         c.execute("SELECT p.name as prod_name, s.name as sub_name FROM products p JOIN subcategories s ON p.subcategory_id = s.id WHERE p.id = ?", (prod_id,))
         p = c.fetchone()
         conn.close()
-
+        pname = f"{p['sub_name']} — {p['prod_name']}" if p else f"Product #{prod_id}"
         set_user_state(user_id, "ADMIN_WAITING_STOCK_INPUT", {"prod_id": prod_id})
         await query.message.reply_text(
-            f"📥 <b>[Add Stock — ধাপ ৪: ডেটা আপলোড]</b>\n"
-            f"📦 প্রোডাক্ট: <b>{p['sub_name']} ({p['prod_name']})</b>\n"
+            f"📥 <b>[Add Stock — ধাপ ৪]</b>\n"
+            f"📦 প্রোডাক্ট: <b>{html.escape(pname)}</b>\n"
             f"─────────────────────────────\n"
-            f"• <code>.xlsx</code> এক্সেল ফাইল পাঠান অথবা প্রতি লাইনে একটি করে অ্যাকাউন্ট/প্রক্সি পেস্ট করুন।",
+            f"এবার অ্যাকাউন্টগুলো মেসেজ করে পাঠান (প্রতি লাইনে ১টি করে) অথবা সরাসরি <b>.txt / .xlsx</b> ফাইল আপলোড করুন:",
             parse_mode=ParseMode.HTML,
         )
         return
@@ -6701,6 +6840,70 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
                 )
         return
 
+    if state == "ADMIN_WAITING_RESTOCK_MSG":
+        raw_tpl = update.message.text.strip()
+        if raw_tpl:
+            set_setting("msg_restock_alert", raw_tpl)
+            set_user_state(user.id, None)
+            try:
+                await update.message.reply_text(
+                    f"✅ <b>Stock Added নোটিফিকেশন মেসেজ সফলভাবে আপডেট হয়েছে!</b>\n\n"
+                    f"👁️ <b>লাইভ প্রিভিউ:</b>\n─────────────────────\n{raw_tpl}",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception as html_err:
+                await update.message.reply_text(
+                    f"✅ মেসেজ সেভ হয়েছে!\n⚠️ তবে HTML ট্যাগে ছোট ভুল থাকতে পারে ({html_err}) — প্রয়োজনে আবার এডিট করে ঠিক করে নিন।"
+                )
+        return
+
+    if state == "ADMIN_WAITING_STOCK_SEARCH":
+        q_str = text.strip()
+        set_user_state(user.id, None)
+        if not q_str:
+            await update.message.reply_text("❌ খালি টেক্সট দিয়ে সার্চ করা যাবে না।")
+            return
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("""
+            SELECT st.id, st.content, p.name as prod_name, s.name as sub_name
+            FROM stock st
+            JOIN products p ON st.product_id = p.id
+            JOIN subcategories s ON p.subcategory_id = s.id
+            WHERE st.is_sold = 0 AND LOWER(st.content) LIKE ?
+            ORDER BY st.id ASC
+            LIMIT 15
+        """, (f"%{q_str.lower()}%",))
+        matches = c.fetchall()
+        conn.close()
+
+        if not matches:
+            kb_back = colorize_markup(InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔍 আবার সার্চ করুন", callback_data="adm_stk_search_start")],
+                [InlineKeyboardButton("< Back to Stock Dashboard", callback_data="adm_stk_dash_0")],
+            ]))
+            await update.message.reply_text(
+                f"❌ <code>{html.escape(q_str)}</code> লিখে অবিক্রীত স্টকে কোনো অ্যাকাউন্ট পাওয়া যায়নি।",
+                parse_mode=ParseMode.HTML,
+                reply_markup=kb_back,
+            )
+            return
+
+        txt_res = (
+            f"🔍 <b>Search Results for:</b> <code>{html.escape(q_str)}</code>\n"
+            f"─────────────────────────────\n"
+            f"মোট পাওয়া গেছে: <b>{len(matches)}</b> টি (সর্বোচ্চ ১৫টি দেখানো হচ্ছে)\n\n"
+        )
+        kb_res = []
+        for idx, m in enumerate(matches, start=1):
+            c_val = str(m["content"] or "").strip()
+            short_c = c_val[:32] + ("..." if len(c_val) > 32 else "")
+            txt_res += f"<b>{idx}. [{html.escape(m['sub_name'])} - {html.escape(m['prod_name'])}]</b>\n<code>{html.escape(c_val[:65])}</code>\n\n"
+            kb_res.append([InlineKeyboardButton(f"🗑️ Delete #{idx} ({short_c})", callback_data=f"adm_stk_delitem_{m['id']}_0_0")])
+        kb_res.append([InlineKeyboardButton("🔍 Search Another", callback_data="adm_stk_search_start")])
+        kb_res.append([InlineKeyboardButton("< Back to Stock Dashboard", callback_data="adm_stk_dash_0")])
+        await update.message.reply_text(txt_res, parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb_res)))
+        return
     if state == "ADMIN_WAITING_VPN_EMAIL":
         order_id = sdata.get("order_id")
         set_user_state(user.id, "ADMIN_WAITING_VPN_PASS", {"order_id": order_id, "email": text.strip()})
@@ -7260,6 +7463,12 @@ async def document_message_handler(update: Update, context: ContextTypes.DEFAULT
         conn.commit()
         c.execute("SELECT COUNT(*) as cnt FROM stock WHERE product_id = ? AND is_sold = 0", (prod_id,))
         total_now = c.fetchone()["cnt"]
+        c.execute(
+            "SELECT p.name as prod_name, p.price_bdt as price, s.name as sub_name "
+            "FROM products p LEFT JOIN subcategories s ON p.subcategory_id = s.id WHERE p.id = ?",
+            (prod_id,),
+        )
+        p_info = c.fetchone()
         conn.close()
 
         set_user_state(user.id, None)
@@ -7267,6 +7476,18 @@ async def document_message_handler(update: Update, context: ContextTypes.DEFAULT
             f"🎉 <b>এক্সেল স্টক আপলোড সম্পন্ন!</b>\n📊 নতুন যুক্ত: <b>{len(items)}</b> টি | মোট স্টক: <b>{total_now}</b> টি।",
             parse_mode=ParseMode.HTML,
         )
+        if p_info:
+            asyncio.create_task(
+                broadcast_stock_restock_alert(
+                    context.bot,
+                    int(prod_id),
+                    str(p_info["prod_name"]),
+                    len(items),
+                    int(total_now),
+                    float(p_info["price"] or 0),
+                    str(p_info["sub_name"] or ""),
+                )
+            )
 
 # ------------------------------------------------------------------------------
 # 12. APPLICATION INITIALIZATION & RUNNER
