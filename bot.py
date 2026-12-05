@@ -2272,110 +2272,54 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                     except Exception as e:
                         return self._send_json({"ok": False, "error": f"IG Check API Error: {e}"})
 
-                if path == "/api/admin/tools/fake_gen":
-                    country = str(body.get("country", "US")).upper()
-                    count = min(15, max(1, int(body.get("count", 1) or 1)))
-                    conn.close()
-                    first_names = {
-                        "US": ["James", "Olivia", "Liam", "Emma", "Noah", "Ava", "Ethan", "Sophia", "Mason", "Mia", "Lucas", "Amelia"],
-                        "UK": ["Oliver", "Amelia", "George", "Isla", "Harry", "Emily", "Jack", "Poppy", "Leo", "Lily"],
-                        "BD": ["Tanvir", "Nusrat", "Arif", "Sadia", "Mehedi", "Farhana", "Sakib", "Tasnim", "Rifat", "Jannatul"],
-                        "CA": ["Liam", "Charlotte", "Benjamin", "Chloe", "Logan", "Zoe", "Jacob", "Maya"],
-                    }
-                    last_names = {
-                        "US": ["Miller", "Anderson", "Taylor", "Thomas", "Moore", "Jackson", "Martin", "Lee", "Walker", "Hall"],
-                        "UK": ["Smith", "Jones", "Williams", "Brown", "Taylor", "Davies", "Evans", "Wilson"],
-                        "BD": ["Hasan", "Ahmed", "Rahman", "Islam", "Akter", "Khan", "Hossain", "Kabir"],
-                        "CA": ["Tremblay", "Gagnon", "Roy", "Bouchard", "Martin", "Scott", "Clark"],
-                    }
-                    cities = {
-                        "US": [("Austin", "TX", "78701", "+1 512"), ("Denver", "CO", "80202", "+1 303"), ("Miami", "FL", "33101", "+1 305"), ("Seattle", "WA", "98101", "+1 206"), ("Chicago", "IL", "60601", "+1 312")],
-                        "UK": [("London", "Greater London", "SW1A 1AA", "+44 20"), ("Manchester", "Greater Manchester", "M1 1AE", "+44 161"), ("Birmingham", "West Midlands", "B1 1AA", "+44 121")],
-                        "BD": [("Dhaka", "Dhaka", "1212", "+880 17"), ("Chattogram", "Chattogram", "4000", "+880 18"), ("Khulna", "Khulna", "9100", "+880 19"), ("Sylhet", "Sylhet", "3100", "+880 16")],
-                        "CA": [("Toronto", "ON", "M5V 2T6", "+1 416"), ("Vancouver", "BC", "V6B 1A1", "+1 604"), ("Montreal", "QC", "H2Y 1C6", "+1 514")],
-                    }
-                    streets = ["Maple Ave", "Oak St", "Cedar Ln", "Lakeview Rd", "Parkside Dr", "Sunset Blvd", "Green St", "Victoria Rd"]
-                    f_list = first_names.get(country, first_names["US"])
-                    l_list = last_names.get(country, last_names["US"])
-                    c_list = cities.get(country, cities["US"])
-                    profiles = []
-                    for _ in range(count):
-                        fn = random.choice(f_list)
-                        ln = random.choice(l_list)
-                        ct, st, zp, ph_pfx = random.choice(c_list)
-                        st_num = random.randint(102, 9840)
-                        addr = f"{st_num} {random.choice(streets)}"
-                        uname = f"{fn.lower()}.{ln.lower()}{random.randint(10, 999)}"
-                        pwd = f"{fn[:2].upper()}{secrets.token_hex(3)}@{random.randint(10,99)}"
-                        dob = f"{random.randint(1988, 2003)}-{random.randint(1,12):02d}-{random.randint(1,28):02d}"
-                        phone = f"{ph_pfx}{random.randint(1000000, 9999999)}"
-                        profiles.append({
-                            "full_name": f"{fn} {ln}",
-                            "username": uname,
-                            "password": pwd,
-                            "gender": random.choice(["Male", "Female"]),
-                            "dob": dob,
-                            "phone": phone,
-                            "street": addr,
-                            "city": ct,
-                            "state": st,
-                            "zip": zp,
-                            "country": country,
-                        })
-                    return self._send_json({"ok": True, "profiles": profiles})
+                if path == "/api/admin/tools/name_gen":
+                    act = str(body.get("action", "generate"))
+                    if act == "stats":
+                        conn.close()
+                        return self._send_json({"ok": True, "stats": _get_name_uname_stock_counts()})
+                    elif act == "upload":
+                        stype = str(body.get("stock_type", "name"))
+                        lines = [ln.strip() for ln in str(body.get("lines", "")).splitlines() if ln.strip()]
+                        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        added = 0
+                        for ln in lines:
+                            if stype == "name":
+                                c.execute("INSERT INTO name_stock (full_name, status, created_at) VALUES (?, 'available', ?)", (ln, now_str))
+                                added += 1
+                            else:
+                                u_clean = ln.lstrip("@").strip()
+                                if u_clean:
+                                    if conn.is_pg:
+                                        c.execute("INSERT INTO username_stock (username, status, created_at) VALUES (%s, 'available', %s) ON CONFLICT DO NOTHING", (u_clean, now_str))
+                                    else:
+                                        c.execute("INSERT OR IGNORE INTO username_stock (username, status, created_at) VALUES (?, 'available', ?)", (u_clean, now_str))
+                                    added += 1
+                        conn.commit()
+                        conn.close()
+                        return self._send_json({"ok": True, "added": added, "stats": _get_name_uname_stock_counts()})
+                    elif act == "clear":
+                        stype = str(body.get("stock_type", "name"))
+                        c.execute("DELETE FROM name_stock" if stype == "name" else "DELETE FROM username_stock")
+                        conn.commit()
+                        conn.close()
+                        return self._send_json({"ok": True, "stats": _get_name_uname_stock_counts()})
+                    else:
+                        conn.close()
+                        kind = str(body.get("kind", "fb_name"))
+                        src_mode = str(body.get("source", "auto"))
+                        res = _pop_admin_name_gen(uid, kind, src_mode)
+                        res["stats"] = _get_name_uname_stock_counts()
+                        return self._send_json(res)
 
                 if path == "/api/admin/tools/temp_mail":
                     act = str(body.get("action", "create"))
                     conn.close()
-                    try:
-                        if act == "create":
-                            dom_res = _http_json_api("https://api.mail.tm/domains", timeout=12)
-                            dom_list = dom_res.get("hydra:member") or []
-                            if not dom_list:
-                                return self._send_json({"ok": False, "error": "No Temp Mail domains available"})
-                            domain = dom_list[0]["domain"]
-                            addr = f"cn{secrets.token_hex(4)}@{domain}"
-                            pwd = secrets.token_hex(8)
-                            _http_json_api("https://api.mail.tm/accounts", payload={"address": addr, "password": pwd}, timeout=12)
-                            tok_res = _http_json_api("https://api.mail.tm/token", payload={"address": addr, "password": pwd}, timeout=12)
-                            return self._send_json({"ok": True, "address": addr, "token": tok_res.get("token", "")})
-                        elif act == "messages":
-                            token = str(body.get("token", "")).strip()
-                            if not token:
-                                return self._send_json({"ok": False, "error": "Missing mailbox token"})
-                            msgs_res = _http_json_api("https://api.mail.tm/messages", headers={"Authorization": f"Bearer {token}"}, timeout=12)
-                            raw_items = msgs_res.get("hydra:member") or []
-                            out = []
-                            for m in raw_items[:20]:
-                                subj = str(m.get("subject") or "No Subject")
-                                intro = str(m.get("intro") or "")
-                                from_obj = m.get("from") or {}
-                                code_f = _extract_otp_from_text(subj, intro)
-                                out.append({
-                                    "id": m.get("id"),
-                                    "from": f"{from_obj.get('name', '')} <{from_obj.get('address', '')}>".strip(),
-                                    "subject": subj,
-                                    "intro": intro,
-                                    "code": code_f,
-                                    "createdAt": str(m.get("createdAt") or "")[:19].replace("T", " "),
-                                })
-                            return self._send_json({"ok": True, "messages": out})
-                        elif act == "read":
-                            token = str(body.get("token", "")).strip()
-                            mid = str(body.get("id", "")).strip()
-                            if not token or not mid:
-                                return self._send_json({"ok": False, "error": "Missing token or message id"})
-                            msg_res = _http_json_api(f"https://api.mail.tm/messages/{urllib.parse.quote(mid)}", headers={"Authorization": f"Bearer {token}"}, timeout=12)
-                            subj = str(msg_res.get("subject") or "")
-                            txt_body = str(msg_res.get("text") or "")
-                            if not txt_body and msg_res.get("html"):
-                                import re as _re
-                                html_joined = "".join(msg_res.get("html") or []) if isinstance(msg_res.get("html"), list) else str(msg_res.get("html"))
-                                txt_body = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_joined)).strip()
-                            code_f = _extract_otp_from_text(subj, txt_body)
-                            return self._send_json({"ok": True, "subject": subj, "text": txt_body[:4000], "code": code_f})
-                    except Exception as e:
-                        return self._send_json({"ok": False, "error": f"Temp Mail Error: {e}"})
+                    if act == "create":
+                        return self._send_json(_temp_mail_create())
+                    elif act == "messages":
+                        return self._send_json(_temp_mail_messages(str(body.get("token", "")).strip()))
+                    elif act == "read":
+                        return self._send_json(_temp_mail_read(str(body.get("token", "")).strip(), str(body.get("id", "")).strip()))
                     return self._send_json({"ok": False, "error": "Unknown temp_mail action"})
 
                 if path == "/api/admin/deliver_order":
@@ -3282,6 +3226,28 @@ def init_db():
         chat_id TEXT NOT NULL,
         invite_link TEXT NOT NULL,
         is_active INTEGER DEFAULT 1
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS name_stock (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        full_name TEXT NOT NULL,
+        status TEXT DEFAULT 'available',
+        used_by BIGINT,
+        created_at TEXT,
+        used_at TEXT
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS username_stock (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        username TEXT NOT NULL UNIQUE,
+        status TEXT DEFAULT 'available',
+        used_by BIGINT,
+        created_at TEXT,
+        used_at TEXT
     )
     """)
 
@@ -5327,6 +5293,218 @@ async def process_order(query, prod_id: int, quantity: int):
 # ------------------------------------------------------------------------------
 # 10. ADMIN PANEL (4-TIER NESTED MENUS FOR STOCK, BUTTONS, PHOTOS, USERS)
 # ------------------------------------------------------------------------------
+
+_GEN_FIRST_NAMES = [
+    "Scott", "James", "Robert", "John", "Michael", "David", "William", "Richard",
+    "Joseph", "Thomas", "Charles", "Christopher", "Daniel", "Matthew", "Anthony",
+    "Mark", "Donald", "Steven", "Paul", "Andrew", "Joshua", "Kenneth", "Kevin",
+    "Brian", "George", "Edward", "Ronald", "Timothy", "Jason", "Jeffrey",
+    "Ryan", "Jacob", "Gary", "Nicholas", "Eric", "Jonathan", "Stephen", "Larry",
+    "Emily", "Emma", "Olivia", "Sophia", "Ava", "Isabella", "Mia", "Charlotte",
+    "Amelia", "Harper", "Evelyn", "Abigail", "Ella", "Scarlett", "Grace", "Chloe",
+]
+_GEN_LAST_NAMES = [
+    "Campbell", "Smith", "Johnson", "Williams", "Brown", "Jones", "Garcia",
+    "Miller", "Davis", "Rodriguez", "Martinez", "Hernandez", "Lopez", "Gonzalez",
+    "Wilson", "Anderson", "Thomas", "Taylor", "Moore", "Jackson", "Martin",
+    "Lee", "Perez", "Thompson", "White", "Harris", "Sanchez", "Clark", "Ramirez",
+    "Lewis", "Robinson", "Walker", "Young", "Allen", "King", "Wright", "Scott",
+    "Torres", "Nguyen", "Hill", "Flores", "Green", "Adams", "Nelson", "Baker",
+]
+
+def _get_name_uname_stock_counts() -> Dict[str, int]:
+    conn = get_db()
+    c = conn.cursor()
+    c.execute("SELECT COUNT(*) as cnt FROM name_stock")
+    n_tot = c.fetchone()["cnt"]
+    c.execute("SELECT COUNT(*) as cnt FROM name_stock WHERE status = 'available'")
+    n_rem = c.fetchone()["cnt"]
+    c.execute("SELECT COUNT(*) as cnt FROM username_stock")
+    u_tot = c.fetchone()["cnt"]
+    c.execute("SELECT COUNT(*) as cnt FROM username_stock WHERE status = 'available'")
+    u_rem = c.fetchone()["cnt"]
+    conn.close()
+    return {"n_tot": n_tot, "n_rem": n_rem, "n_used": n_tot - n_rem, "u_tot": u_tot, "u_rem": u_rem, "u_used": u_tot - u_rem}
+
+def _pop_admin_name_gen(uid: int, kind: str, src_mode: str) -> Dict[str, Any]:
+    """kind: fb_name | ig_name | ig_both | uname ; src_mode: stock | auto"""
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    need_name = kind in ("fb_name", "ig_name", "ig_both")
+    need_uname = kind in ("uname", "ig_both")
+    full_name = ""
+    uname = ""
+    meta_parts = []
+    conn = get_db()
+    c = conn.cursor()
+    if need_name:
+        if src_mode == "stock":
+            c.execute("SELECT * FROM name_stock WHERE status = 'available' ORDER BY id ASC LIMIT 1")
+            row = c.fetchone()
+            if not row:
+                conn.close()
+                return {"ok": False, "error": "Name Stock খালি! নতুন Name আপলোড করুন অথবা Auto মোড ব্যবহার করুন।"}
+            c.execute("UPDATE name_stock SET status = 'used', used_by = ?, used_at = ? WHERE id = ?", (uid, now_str, row["id"]))
+            conn.commit()
+            c.execute("SELECT COUNT(*) as cnt FROM name_stock")
+            tot = c.fetchone()["cnt"]
+            c.execute("SELECT COUNT(*) as cnt FROM name_stock WHERE status = 'available'")
+            rem = c.fetchone()["cnt"]
+            full_name = str(row["full_name"]).strip()
+            meta_parts.append(f"Name Stock: {tot - rem}/{tot} | বাকি {rem}")
+        else:
+            full_name = f"{random.choice(_GEN_FIRST_NAMES)} {random.choice(_GEN_LAST_NAMES)}"
+            meta_parts.append("Auto Generated")
+    if need_uname:
+        if src_mode == "stock":
+            c.execute("SELECT * FROM username_stock WHERE status = 'available' ORDER BY id ASC LIMIT 1")
+            row = c.fetchone()
+            if not row:
+                conn.close()
+                return {"ok": False, "error": "Username Stock খালি! নতুন Username আপলোড করুন অথবা Auto মোড ব্যবহার করুন।"}
+            c.execute("UPDATE username_stock SET status = 'used', used_by = ?, used_at = ? WHERE id = ?", (uid, now_str, row["id"]))
+            conn.commit()
+            c.execute("SELECT COUNT(*) as cnt FROM username_stock")
+            tot = c.fetchone()["cnt"]
+            c.execute("SELECT COUNT(*) as cnt FROM username_stock WHERE status = 'available'")
+            rem = c.fetchone()["cnt"]
+            uname = str(row["username"]).strip()
+            meta_parts.append(f"User Stock: {tot - rem}/{tot} | বাকি {rem}")
+        else:
+            uname = f"{random.choice(_GEN_FIRST_NAMES).lower()}{random.choice(_GEN_LAST_NAMES).lower()}{random.randint(100, 9999)}"
+            if "Auto Generated" not in meta_parts:
+                meta_parts.append("Auto Generated")
+    conn.close()
+    parts = full_name.split() if full_name else []
+    first_name = parts[0] if parts else ""
+    last_name = " ".join(parts[1:]) if len(parts) > 1 else ""
+    return {
+        "ok": True,
+        "full_name": full_name,
+        "first_name": first_name,
+        "last_name": last_name,
+        "username": uname,
+        "meta": " • ".join(meta_parts),
+    }
+
+def _build_adm_gen_tools_view():
+    st = _get_name_uname_stock_counts()
+    kb = colorize_markup(InlineKeyboardMarkup([
+        [InlineKeyboardButton("👤 Name Generator (FB / IG)", callback_data="adm_gen_name_pick")],
+        [InlineKeyboardButton("🆔 Username Generator (Continuous)", callback_data="adm_gen_uname_pick")],
+        [
+            InlineKeyboardButton(f"📤 Upload Names ({st['n_rem']})", callback_data="adm_up_nstock"),
+            InlineKeyboardButton(f"📤 Upload Usernames ({st['u_rem']})", callback_data="adm_up_ustock"),
+        ],
+        [
+            InlineKeyboardButton("🗑️ Clear Names", callback_data="adm_clr_nstock"),
+            InlineKeyboardButton("🗑️ Clear Usernames", callback_data="adm_clr_ustock"),
+        ],
+        [
+            InlineKeyboardButton("🔐 2FA (Continuous)", callback_data="adm_cont_2fa"),
+            InlineKeyboardButton("📩 Mail OTP (Continuous)", callback_data="adm_cont_mail"),
+        ],
+        [InlineKeyboardButton("📧 Temp Mail (Instant Inbox)", callback_data="adm_tempmail_new")],
+        [InlineKeyboardButton("< Back to Dashboard", callback_data="adm_root")],
+    ]), group="admin_panel")
+    txt = (
+        "🛠️ <b>Admin Tools & Name Generator</b>\n"
+        "─────────────────────────────\n"
+        f"👤 <b>Name Stock:</b> মোট {st['n_tot']} | ইউজড {st['n_used']} | বাকি <b>{st['n_rem']}</b>\n"
+        f"🆔 <b>Username Stock:</b> মোট {st['u_tot']} | ইউজড {st['u_used']} | বাকি <b>{st['u_rem']}</b>\n\n"
+        "💡 <i>যেকোনো অপশনে ঢুকলে Cancel না করা পর্যন্ত একের পর এক নাম, ইউজারনেম বা কোড পাবেন।</i>"
+    )
+    return txt, kb
+
+def _temp_mail_create() -> dict:
+    # Provider 1: Guerrilla Mail (No 429 on shared Render IP)
+    try:
+        res = _http_json_api("https://api.guerrillamail.com/ajax.php?f=get_email_address&lang=en", timeout=12)
+        addr = res.get("email_addr")
+        sid = res.get("sid_token")
+        if addr and sid:
+            return {"ok": True, "provider": "guerrilla", "address": addr, "token": f"gm:{sid}"}
+    except Exception as e:
+        logger.warning(f"GuerrillaMail create fallback: {e}")
+    # Provider 2: Mail.tm fallback
+    try:
+        dom_res = _http_json_api("https://api.mail.tm/domains", timeout=12)
+        dom_list = dom_res.get("hydra:member") or []
+        if dom_list:
+            domain = dom_list[0]["domain"]
+            addr = f"cn{secrets.token_hex(4)}@{domain}"
+            pwd = secrets.token_hex(8)
+            _http_json_api("https://api.mail.tm/accounts", payload={"address": addr, "password": pwd}, timeout=12)
+            tok_res = _http_json_api("https://api.mail.tm/token", payload={"address": addr, "password": pwd}, timeout=12)
+            return {"ok": True, "provider": "mailtm", "address": addr, "token": f"mt:{tok_res.get('token', '')}"}
+    except Exception as e:
+        return {"ok": False, "error": f"Temp Mail Error: {e}"}
+    return {"ok": False, "error": "Temp Mail servers busy. Try again in a moment."}
+
+def _temp_mail_messages(token: str) -> dict:
+    try:
+        if token.startswith("gm:"):
+            sid = urllib.parse.quote(token[3:])
+            res = _http_json_api(f"https://api.guerrillamail.com/ajax.php?f=get_email_list&offset=0&sid_token={sid}", timeout=12)
+            out = []
+            for m in (res.get("list") or [])[:20]:
+                subj = str(m.get("mail_subject") or "No Subject")
+                intro = str(m.get("mail_excerpt") or "")
+                code_f = _extract_otp_from_text(subj, intro)
+                out.append({
+                    "id": f"gm:{m.get('mail_id')}",
+                    "from": str(m.get("mail_from") or ""),
+                    "subject": subj,
+                    "intro": intro,
+                    "code": code_f,
+                    "createdAt": str(m.get("mail_date") or ""),
+                })
+            return {"ok": True, "messages": out}
+        else:
+            raw_tok = token[3:] if token.startswith("mt:") else token
+            msgs_res = _http_json_api("https://api.mail.tm/messages", headers={"Authorization": f"Bearer {raw_tok}"}, timeout=12)
+            out = []
+            for m in (msgs_res.get("hydra:member") or [])[:20]:
+                subj = str(m.get("subject") or "No Subject")
+                intro = str(m.get("intro") or "")
+                from_obj = m.get("from") or {}
+                code_f = _extract_otp_from_text(subj, intro)
+                out.append({
+                    "id": f"mt:{m.get('id')}",
+                    "from": f"{from_obj.get('name', '')} <{from_obj.get('address', '')}>".strip(),
+                    "subject": subj,
+                    "intro": intro,
+                    "code": code_f,
+                    "createdAt": str(m.get("createdAt") or "")[:19].replace("T", " "),
+                })
+            return {"ok": True, "messages": out}
+    except Exception as e:
+        return {"ok": False, "error": f"Temp Mail Inbox Error: {e}"}
+
+def _temp_mail_read(token: str, mid: str) -> dict:
+    try:
+        if token.startswith("gm:"):
+            sid = urllib.parse.quote(token[3:])
+            real_id = urllib.parse.quote(mid[3:] if mid.startswith("gm:") else mid)
+            res = _http_json_api(f"https://api.guerrillamail.com/ajax.php?f=fetch_email&email_id={real_id}&sid_token={sid}", timeout=12)
+            subj = str(res.get("mail_subject") or "")
+            raw_body = str(res.get("mail_body") or "")
+            import re as _re
+            txt_body = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", raw_body)).strip()
+            return {"ok": True, "subject": subj, "text": txt_body[:4000], "code": _extract_otp_from_text(subj, txt_body)}
+        else:
+            raw_tok = token[3:] if token.startswith("mt:") else token
+            real_id = urllib.parse.quote(mid[3:] if mid.startswith("mt:") else mid)
+            msg_res = _http_json_api(f"https://api.mail.tm/messages/{real_id}", headers={"Authorization": f"Bearer {raw_tok}"}, timeout=12)
+            subj = str(msg_res.get("subject") or "")
+            txt_body = str(msg_res.get("text") or "")
+            if not txt_body and msg_res.get("html"):
+                import re as _re
+                html_joined = "".join(msg_res.get("html") or []) if isinstance(msg_res.get("html"), list) else str(msg_res.get("html"))
+                txt_body = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_joined)).strip()
+            return {"ok": True, "subject": subj, "text": txt_body[:4000], "code": _extract_otp_from_text(subj, txt_body)}
+    except Exception as e:
+        return {"ok": False, "error": f"Read Error: {e}"}
+
 def build_admin_dashboard_markup(pend_dep: int, pend_ord: int) -> InlineKeyboardMarkup:
     status_tx = "🟢 Auto Channel Sales: ON" if _AUTO_SALES_ACTIVE else "🔴 Auto Channel Sales: OFF"
     return colorize_markup(InlineKeyboardMarkup([
@@ -5366,6 +5544,10 @@ def build_admin_dashboard_markup(pend_dep: int, pend_ord: int) -> InlineKeyboard
             InlineKeyboardButton("🎛️ Menu Layout Manager", callback_data="adm_menu_layout"),
         ],
         [
+            InlineKeyboardButton("🛠️ Admin Tools (Name/2FA/Mail)", callback_data="adm_gen_tools"),
+            InlineKeyboardButton("🔍 Live Checker (FB / IG)", callback_data="adm_live_checker"),
+        ],
+        [
             InlineKeyboardButton("🎨 Button Color Manager", callback_data="adm_btn_colors"),
             InlineKeyboardButton("🔄 Factory Reset / Clear Data", callback_data="adm_factory_reset_warn"),
         ],
@@ -5399,6 +5581,174 @@ async def admin_panel_menu_handler(update: Update, context: ContextTypes.DEFAULT
 async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT_TYPE):
     global _AUTO_SALES_ACTIVE
     user_id = query.from_user.id
+
+    if data == "adm_gen_tools":
+        txt, kb = _build_adm_gen_tools_view()
+        await query.edit_message_text(txt, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data == "adm_gen_name_pick":
+        kb = colorize_markup(InlineKeyboardMarkup([
+            [InlineKeyboardButton("📦 স্টকের (Uploaded Stock) নেব", callback_data="adm_gen_name_plat_stock")],
+            [InlineKeyboardButton("🤖 বটের অটো-জেনারেটেড নেব", callback_data="adm_gen_name_plat_auto")],
+            [InlineKeyboardButton("< Back", callback_data="adm_gen_tools")],
+        ]), group="admin_panel")
+        await query.edit_message_text("👤 <b>Name Generator</b>\nকোন সোর্স থেকে নাম নিতে চান?", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("adm_gen_name_plat_"):
+        src_mode = data.replace("adm_gen_name_plat_", "", 1)
+        src_lbl = "📦 Stock" if src_mode == "stock" else "🤖 Auto"
+        kb = colorize_markup(InlineKeyboardMarkup([
+            [InlineKeyboardButton("📘 Facebook (First + Last)", callback_data=f"adm_gen_cont_fb_name_{src_mode}")],
+            [InlineKeyboardButton("📸 Instagram (Only Name)", callback_data=f"adm_gen_cont_ig_name_{src_mode}")],
+            [InlineKeyboardButton("🆔 Instagram (Name + Username)", callback_data=f"adm_gen_cont_ig_both_{src_mode}")],
+            [InlineKeyboardButton("< Back", callback_data="adm_gen_name_pick")],
+        ]), group="admin_panel")
+        await query.edit_message_text(f"👤 <b>Name Generator ({src_lbl})</b>\nকোন প্ল্যাটফর্মের জন্য নাম নেবেন?", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data == "adm_gen_uname_pick":
+        kb = colorize_markup(InlineKeyboardMarkup([
+            [InlineKeyboardButton("📦 স্টকের (Uploaded Stock) নেব", callback_data="adm_gen_cont_uname_stock")],
+            [InlineKeyboardButton("🤖 বটের অটো-জেনারেটেড নেব", callback_data="adm_gen_cont_uname_auto")],
+            [InlineKeyboardButton("< Back", callback_data="adm_gen_tools")],
+        ]), group="admin_panel")
+        await query.edit_message_text("🆔 <b>Username Generator</b>\nকোন সোর্স থেকে ইউজারনেম নিতে চান?", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("adm_gen_cont_"):
+        rest = data.replace("adm_gen_cont_", "", 1)
+        kind, src_mode = rest.rsplit("_", 1)
+        set_user_state(user_id, "ADMIN_CONT_NAME_GEN", {"kind": kind, "src_mode": src_mode})
+        res = _pop_admin_name_gen(user_id, kind, src_mode)
+        rkb = ReplyKeyboardMarkup([[make_reply_btn("➡️ Next", style="success"), make_reply_btn("❌ Cancel", style="danger")]], resize_keyboard=True)
+        if not res.get("ok"):
+            await query.message.reply_text(f"⚠️ {res.get('error')}\n\nফিরতে ❌ Cancel চাপুন।", reply_markup=rkb)
+            return
+        if kind == "fb_name":
+            fn, ln = res["first_name"], res["last_name"] or res["first_name"]
+            await query.message.reply_text(
+                f"📘 <b>Facebook Name</b> ({res['meta']})\n\n🔹 <b>First Name:</b> <code>{html.escape(fn)}</code>\n🔹 <b>Last Name:</b> <code>{html.escape(ln)}</code>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=rkb,
+            )
+            await query.message.reply_text(
+                "👆 আলাদাভাবে কপি করতে বাটন চাপুন:",
+                reply_markup=InlineKeyboardMarkup([[make_copy_btn("📋 Copy First", fn), make_copy_btn("📋 Copy Last", ln)]]),
+            )
+        elif kind == "ig_name":
+            await query.message.reply_text(f"📸 <b>Instagram Name</b> ({res['meta']})\n\n👤 <b>Name:</b> <code>{html.escape(res['full_name'])}</code>", parse_mode=ParseMode.HTML, reply_markup=rkb)
+        elif kind == "ig_both":
+            await query.message.reply_text(
+                f"📸 <b>Instagram Name + Username</b> ({res['meta']})\n\n👤 <b>Name:</b> <code>{html.escape(res['full_name'])}</code>\n🆔 <b>Username:</b> <code>{html.escape(res['username'])}</code>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=rkb,
+            )
+        else:
+            await query.message.reply_text(f"🆔 <b>Username</b> ({res['meta']})\n\n<code>{html.escape(res['username'])}</code>", parse_mode=ParseMode.HTML, reply_markup=rkb)
+        return
+
+    if data == "adm_up_nstock":
+        set_user_state(user_id, "ADMIN_WAITING_NAME_STOCK", {})
+        await query.message.reply_text("📤 প্রতি লাইনে ১টি করে <b>Name</b> লিখে পাঠান অথবা <b>.txt</b> ফাইল আপলোড করুন:", parse_mode=ParseMode.HTML)
+        return
+
+    if data == "adm_up_ustock":
+        set_user_state(user_id, "ADMIN_WAITING_UNAME_STOCK", {})
+        await query.message.reply_text("📤 প্রতি লাইনে ১টি করে <b>Username</b> লিখে পাঠান অথবা <b>.txt</b> ফাইল আপলোড করুন:", parse_mode=ParseMode.HTML)
+        return
+
+    if data == "adm_clr_nstock":
+        conn = get_db()
+        conn.cursor().execute("DELETE FROM name_stock")
+        conn.commit()
+        conn.close()
+        await query.answer("🗑️ Name Stock ক্লিয়ার হয়েছে!", show_alert=True)
+        await handle_admin_callbacks(query, "adm_gen_tools", context)
+        return
+
+    if data == "adm_clr_ustock":
+        conn = get_db()
+        conn.cursor().execute("DELETE FROM username_stock")
+        conn.commit()
+        conn.close()
+        await query.answer("🗑️ Username Stock ক্লিয়ার হয়েছে!", show_alert=True)
+        await handle_admin_callbacks(query, "adm_gen_tools", context)
+        return
+
+    if data == "adm_cont_2fa":
+        set_user_state(user_id, "WAITING_2FA_KEY", {})
+        await query.message.reply_text("🔐 <b>Admin 2FA Generator:</b>\nআপনার 2FA Secret Key পেস্ট করুন:", parse_mode=ParseMode.HTML)
+        return
+
+    if data == "adm_cont_mail":
+        set_user_state(user_id, "WAITING_OUTLOOK_STR", {})
+        await query.message.reply_text("📩 <b>Admin Mail OTP Reader:</b>\n<code>email|password|refresh_token|client_id</code> পেস্ট করুন:", parse_mode=ParseMode.HTML)
+        return
+
+    if data == "adm_tempmail_new":
+        res = await asyncio.to_thread(_temp_mail_create)
+        if not res.get("ok"):
+            await query.message.reply_text(f"❌ {html.escape(str(res.get('error')))}")
+            return
+        tm_key = secrets.token_hex(4)
+        _TOOL_CACHE[tm_key] = res["token"]
+        addr = res["address"]
+        kb = InlineKeyboardMarkup([
+            [make_copy_btn("📋 Copy Email", addr, style="success")],
+            [make_inline_btn("🔄 Refresh Inbox", callback_data=f"adm_tm_ref_{tm_key}")],
+        ])
+        await query.message.reply_text(f"📧 <b>Admin Temp Mail Created!</b>\n\n✉️ <code>{html.escape(addr)}</code>\n\nমেইল পাঠিয়ে নিচের <b>Refresh Inbox</b> চাপুন:", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("adm_tm_ref_"):
+        tm_key = data.replace("adm_tm_ref_", "", 1)
+        tok = _TOOL_CACHE.get(tm_key, "")
+        if not tok:
+            await query.message.reply_text("⚠️ Temp Mail সেশন শেষ। নতুন করে তৈরি করুন।")
+            return
+        res = await asyncio.to_thread(_temp_mail_messages, tok)
+        if not res.get("ok"):
+            await query.message.reply_text(f"❌ {html.escape(str(res.get('error')))}")
+            return
+        msgs = res.get("messages") or []
+        if not msgs:
+            await query.answer("📭 ইনবক্স এখনো খালি!", show_alert=True)
+            return
+        lines = ["📬 <b>Temp Mail Inbox:</b>", "────────────────────────"]
+        first_code = ""
+        for m in msgs[:5]:
+            c_val = m.get("code") or ""
+            if c_val and not first_code:
+                first_code = c_val
+            code_ln = ("🔢 Code: <code>" + html.escape(c_val) + "</code>\n") if c_val else ""
+            lines.append(f"📌 <b>{html.escape(m.get('subject',''))}</b>\nFrom: {html.escape(m.get('from',''))}\n{code_ln}{html.escape(m.get('intro','')[:150])}")
+        rows = []
+        if first_code:
+            rows.append([make_copy_btn(f"📋 Copy Code ({first_code})", first_code, style="success")])
+        rows.append([make_inline_btn("🔄 Refresh Inbox", callback_data=f"adm_tm_ref_{tm_key}")])
+        await query.message.reply_text("\n\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+        return
+
+    if data == "adm_live_checker":
+        kb = colorize_markup(InlineKeyboardMarkup([
+            [InlineKeyboardButton("📘 Check Facebook UID / Link", callback_data="adm_chk_fb")],
+            [InlineKeyboardButton("📸 Check Instagram Username", callback_data="adm_chk_ig")],
+            [InlineKeyboardButton("< Back to Dashboard", callback_data="adm_root")],
+        ]), group="admin_panel")
+        await query.edit_message_text("🔍 <b>Live Account Checker</b>\nকোন প্ল্যাটফর্ম চেক করবেন সিলেক্ট করুন:", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data == "adm_chk_fb":
+        set_user_state(user_id, "ADMIN_WAITING_CHK_FB", {})
+        await query.message.reply_text("📘 <b>FB Live Checker:</b>\nUID বা UID|pass লিখুন (প্রতি লাইনে ১টি, সর্বোচ্চ ৫০টি) অথবা <b>.txt</b> ফাইল দিন:", parse_mode=ParseMode.HTML)
+        return
+
+    if data == "adm_chk_ig":
+        set_user_state(user_id, "ADMIN_WAITING_CHK_IG", {})
+        await query.message.reply_text("📸 <b>IG Username Checker:</b>\nUsername লিখুন (প্রতি লাইনে ১টি, সর্বোচ্চ ১০০টি) অথবা <b>.txt</b> ফাইল দিন:", parse_mode=ParseMode.HTML)
+        return
 
     if data == "adm_close_panel":
         try:
@@ -7045,6 +7395,118 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             await update.message.reply_text(_re.sub(r"<[^>]+>", "", safe_ans)[:4000])
         return
 
+    if state == "ADMIN_CONT_NAME_GEN":
+        if text in ("❌ Cancel", "Cancel"):
+            set_user_state(user.id, None)
+            await update.message.reply_text("🔙 এডমিন প্যানেলে ফিরে আসা হয়েছে।", reply_markup=get_main_reply_keyboard(user.id))
+            txt_v, kb_v = _build_adm_gen_tools_view()
+            await update.message.reply_text(txt_v, parse_mode=ParseMode.HTML, reply_markup=kb_v)
+            return
+        kind = sdata.get("kind", "fb_name")
+        src_mode = sdata.get("src_mode", "auto")
+        res = _pop_admin_name_gen(user.id, kind, src_mode)
+        rkb = ReplyKeyboardMarkup([[make_reply_btn("➡️ Next", style="success"), make_reply_btn("❌ Cancel", style="danger")]], resize_keyboard=True)
+        if not res.get("ok"):
+            await update.message.reply_text(f"⚠️ {res.get('error')}", reply_markup=rkb)
+            return
+        if kind == "fb_name":
+            fn, ln = res["first_name"], res["last_name"] or res["first_name"]
+            await update.message.reply_text(
+                f"📘 <b>Facebook Name</b> ({res['meta']})\n\n🔹 <b>First Name:</b> <code>{html.escape(fn)}</code>\n🔹 <b>Last Name:</b> <code>{html.escape(ln)}</code>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=rkb,
+            )
+            await update.message.reply_text("👆 কপি:", reply_markup=InlineKeyboardMarkup([[make_copy_btn("📋 Copy First", fn), make_copy_btn("📋 Copy Last", ln)]]))
+        elif kind == "ig_name":
+            await update.message.reply_text(f"📸 <b>Instagram Name</b> ({res['meta']})\n\n👤 <b>Name:</b> <code>{html.escape(res['full_name'])}</code>", parse_mode=ParseMode.HTML, reply_markup=rkb)
+        elif kind == "ig_both":
+            await update.message.reply_text(
+                f"📸 <b>Instagram Name + Username</b> ({res['meta']})\n\n👤 <b>Name:</b> <code>{html.escape(res['full_name'])}</code>\n🆔 <b>Username:</b> <code>{html.escape(res['username'])}</code>",
+                parse_mode=ParseMode.HTML,
+                reply_markup=rkb,
+            )
+        else:
+            await update.message.reply_text(f"🆔 <b>Username</b> ({res['meta']})\n\n<code>{html.escape(res['username'])}</code>", parse_mode=ParseMode.HTML, reply_markup=rkb)
+        return
+
+    if state in ("ADMIN_WAITING_NAME_STOCK", "ADMIN_WAITING_UNAME_STOCK"):
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        is_name = (state == "ADMIN_WAITING_NAME_STOCK")
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        conn = get_db()
+        c = conn.cursor()
+        added = 0
+        for ln in lines:
+            if is_name:
+                c.execute("INSERT INTO name_stock (full_name, status, created_at) VALUES (?, 'available', ?)", (ln, now_str))
+                added += 1
+            else:
+                u_c = ln.lstrip("@").strip()
+                if u_c:
+                    if conn.is_pg:
+                        c.execute("INSERT INTO username_stock (username, status, created_at) VALUES (%s, 'available', %s) ON CONFLICT DO NOTHING", (u_c, now_str))
+                    else:
+                        c.execute("INSERT OR IGNORE INTO username_stock (username, status, created_at) VALUES (?, 'available', ?)", (u_c, now_str))
+                    added += 1
+        conn.commit()
+        conn.close()
+        set_user_state(user.id, None)
+        await update.message.reply_text(f"✅ সফলভাবে <b>{added}টি</b> {'Name' if is_name else 'Username'} স্টকে যোগ হয়েছে!", parse_mode=ParseMode.HTML)
+        return
+
+    if state == "ADMIN_WAITING_CHK_FB":
+        set_user_state(user.id, None)
+        uids = [ln.strip().split("|")[0].split(":")[0].strip() for ln in text.splitlines() if ln.strip()][:50]
+        if not uids:
+            return
+        wm = await update.message.reply_text(f"🔍 {len(uids)}টি Facebook UID চেক করা হচ্ছে...")
+        try:
+            if len(uids) == 1:
+                res = await asyncio.to_thread(_http_json_api, "https://live.yamin.bd/api/check", {"uid": uids[0]})
+                results = [res]
+            else:
+                res = await asyncio.to_thread(_http_json_api, "https://live.yamin.bd/api/check-batch", {"uids": uids})
+                results = res.get("results") or []
+            out = [f"📘 <b>FB Live Results ({len(results)}টি):</b>\n"]
+            for r in results:
+                st = str(r.get("status", "")).lower()
+                ic = "🟢 LIVE" if st == "live" else ("🔴 DEAD" if st == "dead" else f"⚠️ {st.upper()}")
+                out.append(f"• <code>{html.escape(str(r.get('uid','')))}</code> → {ic}")
+            await wm.edit_text("\n".join(out)[:4000], parse_mode=ParseMode.HTML)
+        except Exception as e:
+            await wm.edit_text(f"❌ FB Live API Error: {e}")
+        return
+
+    if state == "ADMIN_WAITING_CHK_IG":
+        set_user_state(user.id, None)
+        unames = [ln.strip().lstrip("@").split("|")[0].strip() for ln in text.splitlines() if ln.strip()][:100]
+        if not unames:
+            return
+        wm = await update.message.reply_text(f"🔍 {len(unames)}টি Instagram Username চেক করা হচ্ছে...")
+        try:
+            if len(unames) == 1:
+                res = await asyncio.to_thread(_http_json_api, "https://ig.yamin.bd/api/check", {"username": unames[0]})
+                results = [res]
+            else:
+                res = await asyncio.to_thread(_http_json_api, "https://ig.yamin.bd/api/check-batch", {"usernames": unames})
+                if res.get("job_id"):
+                    for _ in range(12):
+                        await asyncio.sleep(1.5)
+                        poll = await asyncio.to_thread(_http_json_api, f"https://ig.yamin.bd/api/job/{urllib.parse.quote(res['job_id'])}")
+                        if poll.get("results") or poll.get("status") in ("done", "completed"):
+                            res = poll
+                            break
+                results = res.get("results") or []
+            out = [f"📸 <b>IG Check Results ({len(results)}টি):</b>\n"]
+            for r in results:
+                st = str(r.get("status", "")).lower()
+                ic = "🟢 FOUND" if st == "found" else ("🔴 NOT FOUND" if st == "not_found" else f"⚠️ {st.upper()}")
+                out.append(f"• <code>@{html.escape(str(r.get('username','')))}</code> → {ic}")
+            await wm.edit_text("\n".join(out)[:4000], parse_mode=ParseMode.HTML)
+        except Exception as e:
+            await wm.edit_text(f"❌ IG Check API Error: {e}")
+        return
+
     if state == "ADMIN_WAITING_MSG_TEXT":
         sk = sdata.get("slot_key", "")
         raw_val = update.message.text.strip()
@@ -7095,6 +7557,40 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             parse_mode=ParseMode.HTML,
             reply_markup=kb,
         )
+        return
+
+    if state in ("ADMIN_WAITING_NAME_STOCK", "ADMIN_WAITING_UNAME_STOCK", "ADMIN_WAITING_CHK_FB", "ADMIN_WAITING_CHK_IG"):
+        doc = update.message.document
+        tg_file = await context.bot.get_file(doc.file_id)
+        file_bytes = await tg_file.download_as_bytearray()
+        raw_txt = bytes(file_bytes).decode("utf-8", errors="ignore")
+        if state in ("ADMIN_WAITING_NAME_STOCK", "ADMIN_WAITING_UNAME_STOCK"):
+            lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
+            is_name = (state == "ADMIN_WAITING_NAME_STOCK")
+            now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            conn = get_db()
+            c = conn.cursor()
+            added = 0
+            for ln in lines:
+                if is_name:
+                    c.execute("INSERT INTO name_stock (full_name, status, created_at) VALUES (?, 'available', ?)", (ln, now_str))
+                    added += 1
+                else:
+                    u_c = ln.lstrip("@").strip()
+                    if u_c:
+                        if conn.is_pg:
+                            c.execute("INSERT INTO username_stock (username, status, created_at) VALUES (%s, 'available', %s) ON CONFLICT DO NOTHING", (u_c, now_str))
+                        else:
+                            c.execute("INSERT OR IGNORE INTO username_stock (username, status, created_at) VALUES (?, 'available', ?)", (u_c, now_str))
+                        added += 1
+            conn.commit()
+            conn.close()
+            set_user_state(user.id, None)
+            await update.message.reply_text(f"✅ ফাইল থেকে <b>{added}টি</b> {'Name' if is_name else 'Username'} স্টকে যোগ হয়েছে!", parse_mode=ParseMode.HTML)
+            return
+        # Route .txt lines to FB or IG checker
+        update.message.text = raw_txt
+        await text_message_handler(update, context)
         return
 
     if state == "ADMIN_WAITING_STOCK_INPUT":
