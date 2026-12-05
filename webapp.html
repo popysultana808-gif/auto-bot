@@ -13,6 +13,7 @@
       --text: #0f172a;
       --muted: #64748b;
       --border: #e2e8f0;
+      --nav-bg: var(--card);
       --accent: #ff6b00;
       --accent-2: #ff3d00;
       --accent-soft: rgba(255, 107, 0, 0.12);
@@ -127,7 +128,7 @@
       position: sticky;
       top: 0;
       z-index: 60;
-      background: var(--card);
+      background: var(--nav-bg, var(--card));
       border-bottom: 1px solid var(--border);
       padding: 10px 14px;
       display: flex;
@@ -943,7 +944,7 @@
       left: 0;
       right: 0;
       height: 68px;
-      background: var(--card);
+      background: var(--nav-bg, var(--card));
       border-top: 1px solid var(--border);
       display: flex;
       align-items: center;
@@ -3918,7 +3919,14 @@
         badge.innerText = "🎨 COLOR & THEME";
         const tc = APP.studio.theme_config || {};
         const curMode = tc.mode || "dark";
+        const isDark = (curMode === "dark");
         const curAcc = tc.accent || "#ff6b00";
+        const curBg = tc.bg || (isDark ? "#070b14" : "#f4f6fb");
+        const curCard = tc.card || (isDark ? "#111827" : "#ffffff");
+        const curBorder = tc.border || (isDark ? "#1e293b" : "#e2e8f0");
+        const curText = tc.text || (isDark ? "#f8fafc" : "#0f172a");
+        const curNav = tc.nav || curCard;
+
         box.innerHTML = `
           <div class="back-bar" style="margin-bottom:10px">
             <button class="back-btn" onclick="openAdminSection('store_studio')">← Back to Studio</button>
@@ -3928,32 +3936,43 @@
           <div class="card">
             <h4 style="margin:0 0 8px">1️⃣ Mode Select (Night / Bright)</h4>
             <div class="row-between">
-              <button class="btn-outline" style="flex:1;padding:11px;${curMode === 'dark' ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="setStudioMode('dark')">🌙 Dark (Night)</button>
-              <button class="btn-outline" style="flex:1;padding:11px;${curMode === 'light' ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="setStudioMode('light')">☀️ Light (Bright)</button>
+              <button class="btn-outline" style="flex:1;padding:10px;${curMode === 'dark' ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="setStudioMode('dark')">🌙 Dark (Night)</button>
+              <button class="btn-outline" style="flex:1;padding:10px;${curMode === 'light' ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="setStudioMode('light')">☀️ Light (Bright)</button>
             </div>
           </div>
 
           <div class="card">
-            <h4 style="margin:0 0 6px">2️⃣ Main Button & Accent Color (16M+)</h4>
-            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">কালারের নাম লিখে সার্চ করুন অথবা নিচের পিকার থেকে যেকোনো রঙ বাছুন (ব্যাকগ্রাউন্ড ও লেখা অটো ঠিক থাকবে):</p>
-            <input id="colorSearchIn" class="input" placeholder="🔍 Search color (e.g. Pink, Teal, Gold, Green, Orange)..." oninput="renderNamedColorSwatches()" />
+            <h4 style="margin:0 0 6px">2️⃣ Search Color (1-Click Auto বা আলাদা অংশ)</h4>
+            <input id="colorSearchIn" class="input" placeholder="🔍 Search color (e.g. Pink, Teal, Gold, Green, Black)..." oninput="renderNamedColorSwatches()" />
+            <select id="colorTargetPart" class="input">
+              <option value="auto_all">✨ Auto Full-Theme (১ ক্লিকে বাটন ও সব ম্যাচিং হবে)</option>
+              <option value="accent">1. 🎯 Accent / Button Color</option>
+              <option value="bg">2. 🖼️ Background Color</option>
+              <option value="card">3. 🃏 Card Color</option>
+              <option value="border">4. 🔲 Border Color</option>
+              <option value="text">5. 🔤 Text Color</option>
+              <option value="nav">6. 📱 Header & Bottom Nav Color</option>
+            </select>
             <div class="swatch-grid" id="namedSwatchGrid"></div>
+          </div>
 
-            <div class="row-between" style="margin-top:12px;background:var(--card-2);padding:10px;border-radius:12px;border:1px solid var(--border)">
-              <div>
-                <b style="font-size:12.5px">🎛️ 16M+ Color Picker</b>
-                <div style="font-size:11px;color:var(--muted)">Tap box to pick any color</div>
-              </div>
-              <input type="color" id="cpAccent" value="${curAcc}" style="width:54px;height:38px;border:none;background:none;cursor:pointer" onchange="saveStudioAccentOnly(this.value)" />
+          <div class="card">
+            <h4 style="margin:0 0 8px">3️⃣ ৬টি জায়গার আলাদা ১৬ মিলিয়ন+ কালার পিকার</h4>
+            <div class="grid" style="gap:8px">
+              <div class="card" style="margin:0;padding:8px"><small>1. 🎯 Accent / Btn</small><input type="color" id="cpAccent" value="${curAcc}" style="width:100%;height:34px;border:none;background:none;cursor:pointer"></div>
+              <div class="card" style="margin:0;padding:8px"><small>2. 🖼️ Background</small><input type="color" id="cpBg" value="${curBg}" style="width:100%;height:34px;border:none;background:none;cursor:pointer"></div>
+              <div class="card" style="margin:0;padding:8px"><small>3. 🃏 Card Color</small><input type="color" id="cpCard" value="${curCard}" style="width:100%;height:34px;border:none;background:none;cursor:pointer"></div>
+              <div class="card" style="margin:0;padding:8px"><small>4. 🔲 Border Color</small><input type="color" id="cpBorder" value="${curBorder}" style="width:100%;height:34px;border:none;background:none;cursor:pointer"></div>
+              <div class="card" style="margin:0;padding:8px"><small>5. 🔤 Text Color</small><input type="color" id="cpText" value="${curText}" style="width:100%;height:34px;border:none;background:none;cursor:pointer"></div>
+              <div class="card" style="margin:0;padding:8px"><small>6. 📱 Header / Nav</small><input type="color" id="cpNav" value="${curNav}" style="width:100%;height:34px;border:none;background:none;cursor:pointer"></div>
             </div>
-
-            <button class="btn-primary" style="margin-top:10px" onclick="saveStudioAccentOnly(document.getElementById('cpAccent').value)">💾 Save Color for All Users</button>
+            <button class="btn-primary" style="margin-top:12px" onclick="saveAll6StudioColors()">💾 Save All 6 Colors for All Users</button>
           </div>
         `;
         renderNamedColorSwatches();
       }
 
-      else if (sec === "studio_toggles") {
+            else if (sec === "studio_toggles") {
         badge.innerText = "⚙️ RECEIPT & TICKER";
         const st = APP.studio;
         box.innerHTML = `
@@ -5270,22 +5289,72 @@
       `).join("") || `<div style="grid-column:span 4;text-align:center;font-size:11px;color:var(--muted)">No color matched</div>`;
     }
 
+    function _tintHex(hex, ratio = 0.9) {
+      const clean = (hex || "").replace("#", "");
+      if (clean.length !== 6) return "#f4f6fb";
+      const r = Math.round(parseInt(clean.slice(0, 2), 16) * (1 - ratio) + 255 * ratio);
+      const g = Math.round(parseInt(clean.slice(2, 4), 16) * (1 - ratio) + 255 * ratio);
+      const b = Math.round(parseInt(clean.slice(4, 6), 16) * (1 - ratio) + 255 * ratio);
+      return "#" + [r, g, b].map(x => x.toString(16).padStart(2, "0")).join("");
+    }
+
     function pickSearchedColor(hex) {
       haptic("light");
-      const cp = document.getElementById("cpAccent");
-      if (cp) cp.value = hex;
-      saveStudioAccentOnly(hex);
+      const target = document.getElementById("colorTargetPart")?.value || "auto_all";
+      if (target === "auto_all") {
+        // 1-Click Auto Full-Theme: harmonizes accent + light tint background + border + nav cleanly!
+        const softBg = _tintHex(hex, 0.90);
+        const softCard = "#ffffff";
+        const softBorder = _tintHex(hex, 0.72);
+        const softNav = _tintHex(hex, 0.86);
+        if (document.getElementById("cpAccent")) {
+          document.getElementById("cpAccent").value = hex;
+          document.getElementById("cpBg").value = softBg;
+          document.getElementById("cpCard").value = softCard;
+          document.getElementById("cpBorder").value = softBorder;
+          document.getElementById("cpText").value = "#0f172a";
+          document.getElementById("cpNav").value = softNav;
+        }
+        saveStudioTheme({ mode: "light", accent: hex, bg: softBg, card: softCard, border: softBorder, text: "#0f172a", nav: softNav });
+        return;
+      }
+      if (target === "accent" && document.getElementById("cpAccent")) document.getElementById("cpAccent").value = hex;
+      if (target === "bg" && document.getElementById("cpBg")) document.getElementById("cpBg").value = hex;
+      if (target === "card" && document.getElementById("cpCard")) document.getElementById("cpCard").value = hex;
+      if (target === "border" && document.getElementById("cpBorder")) document.getElementById("cpBorder").value = hex;
+      if (target === "text" && document.getElementById("cpText")) document.getElementById("cpText").value = hex;
+      if (target === "nav" && document.getElementById("cpNav")) document.getElementById("cpNav").value = hex;
+      saveAll6StudioColors();
     }
 
     async function setStudioMode(mode) {
       haptic("light");
-      const tc = Object.assign({}, APP.studio.theme_config || {}, { mode });
+      const isDark = (mode === "dark");
+      const curAcc = (APP.studio.theme_config && APP.studio.theme_config.accent) || "#ff6b00";
+      const tc = {
+        mode,
+        accent: curAcc,
+        bg: isDark ? "#070b14" : "#f4f6fb",
+        card: isDark ? "#111827" : "#ffffff",
+        border: isDark ? "#1e293b" : "#e2e8f0",
+        text: isDark ? "#f8fafc" : "#0f172a",
+        nav: isDark ? "#111827" : "#ffffff"
+      };
       await saveStudioTheme(tc);
       openAdminSection("studio_theme");
     }
 
-    async function saveStudioAccentOnly(hex) {
-      const tc = Object.assign({}, APP.studio.theme_config || {}, { accent: hex });
+    async function saveAll6StudioColors() {
+      const curMode = (APP.studio.theme_config && APP.studio.theme_config.mode) || APP.theme || "dark";
+      const tc = {
+        mode: curMode,
+        accent: document.getElementById("cpAccent")?.value || "#ff6b00",
+        bg: document.getElementById("cpBg")?.value || "",
+        card: document.getElementById("cpCard")?.value || "",
+        border: document.getElementById("cpBorder")?.value || "",
+        text: document.getElementById("cpText")?.value || "",
+        nav: document.getElementById("cpNav")?.value || ""
+      };
       await saveStudioTheme(tc);
     }
 
@@ -5293,11 +5362,11 @@
       haptic("medium");
       APP.studio.theme_config = {};
       const root = document.documentElement.style;
-      ["--bg", "--card", "--card-2", "--text", "--accent", "--accent-2", "--accent-soft"].forEach(v => root.removeProperty(v));
+      ["--bg", "--card", "--card-2", "--border", "--text", "--nav-bg", "--accent", "--accent-2", "--accent-soft"].forEach(v => root.removeProperty(v));
       document.body.classList.add("dark");
       APP.theme = "dark";
       try { localStorage.setItem("cn_theme", "dark"); } catch (e) {}
-      syncUserHeaderAndProfile();
+      try { syncUserHeaderAndProfile(); } catch (e) {}
       const r = await api("/api/admin/store_studio", { action: "save_theme", theme_config: {} });
       if (r.ok) {
         showToast("🔄 Official CyberNest Color Restored!");
@@ -5322,8 +5391,17 @@
         document.body.classList.add("dark");
         APP.theme = "dark";
       }
-      // Never override bg/card/text with messy custom colors; keep clean official Light/Dark contrast
-      ["--bg", "--card", "--card-2", "--text"].forEach(v => root.removeProperty(v));
+      if (tc.bg) root.setProperty("--bg", tc.bg); else root.removeProperty("--bg");
+      if (tc.card) {
+        root.setProperty("--card", tc.card);
+        root.setProperty("--card-2", tc.card);
+      } else {
+        root.removeProperty("--card");
+        root.removeProperty("--card-2");
+      }
+      if (tc.border) root.setProperty("--border", tc.border); else root.removeProperty("--border");
+      if (tc.text) root.setProperty("--text", tc.text); else root.removeProperty("--text");
+      if (tc.nav) root.setProperty("--nav-bg", tc.nav); else root.removeProperty("--nav-bg");
       if (tc.accent) {
         root.setProperty("--accent", tc.accent);
         root.setProperty("--accent-2", _darkenHex(tc.accent, 28));
