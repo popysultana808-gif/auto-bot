@@ -52,6 +52,10 @@ from telegram import (
     InputFile,
     WebAppInfo,
 )
+try:
+    from telegram import CopyTextButton as _CopyTextButton
+except Exception:
+    _CopyTextButton = None
 from telegram.constants import ParseMode
 from telegram.ext import (
     ApplicationBuilder,
@@ -219,6 +223,22 @@ def _infer_btn_style(text: str, explicit_style: Optional[str] = None, group: Opt
     res = cfg.get("inline_default", "primary")
     return None if res == "none" else res
 
+def make_copy_btn(text: str, copy_value: str, style: Optional[str] = "success") -> InlineKeyboardButton:
+    """Creates an InlineKeyboardButton with native Telegram CopyTextButton support."""
+    val = str(copy_value or "").strip() or " "
+    if _CopyTextButton is not None and "copy_text" in _inspect.signature(InlineKeyboardButton.__init__).parameters:
+        kw = {"copy_text": _CopyTextButton(text=val)}
+        if style and _IKB_SUPPORTS_STYLE:
+            kw["style"] = style
+        return InlineKeyboardButton(text=text, **kw)
+    ak = {"copy_text": {"text": val}}
+    if style and not _IKB_SUPPORTS_STYLE:
+        ak["style"] = style
+    kw = {"api_kwargs": ak}
+    if style and _IKB_SUPPORTS_STYLE:
+        kw["style"] = style
+    return InlineKeyboardButton(text=text, **kw)
+
 def make_inline_btn(text: str, style: Optional[str] = None, group: Optional[str] = None, **kwargs) -> InlineKeyboardButton:
     st = _infer_btn_style(text, style, group=group)
     if not st:
@@ -260,6 +280,8 @@ def colorize_markup(markup, group: Optional[str] = None):
                     kw["switch_inline_query"] = b.switch_inline_query
                 if b.switch_inline_query_current_chat is not None:
                     kw["switch_inline_query_current_chat"] = b.switch_inline_query_current_chat
+                if getattr(b, "copy_text", None) is not None:
+                    kw["copy_text"] = b.copy_text
                 new_row.append(make_inline_btn(b.text, style=(st or "none"), group=group, **kw))
             new_rows.append(new_row)
         return InlineKeyboardMarkup(new_rows)
@@ -388,11 +410,29 @@ def get_bot(query=None):
         return _GLOBAL_BOT_APP.bot
     return None
 
+_API_SEMAPHORE = threading.Semaphore(25)
+_DB_LOCK = threading.RLock()
+
 def _http_post_json(url: str, data: dict, timeout: int = 15) -> dict:
     encoded = urllib.parse.urlencode(data).encode("utf-8")
     req = urllib.request.Request(url, data=encoded, headers={"User-Agent": "CyberNestBot/2.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8"))
+    with _API_SEMAPHORE:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+def _http_json_api(url: str, payload: Optional[dict] = None, headers: Optional[dict] = None, timeout: int = 15, method: Optional[str] = None) -> dict:
+    hdrs = {"Accept": "application/json", "User-Agent": "Mozilla/5.0 CyberNestBot/3.5"}
+    if headers:
+        hdrs.update(headers)
+    data_bytes = None
+    if payload is not None:
+        hdrs.setdefault("Content-Type", "application/json")
+        data_bytes = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data_bytes, headers=hdrs, method=method or ("POST" if payload is not None else "GET"))
+    with _API_SEMAPHORE:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="ignore")
+            return json.loads(raw) if raw.strip() else {}
 
 def _http_get_bytes(url: str, timeout: int = 10):
     req = urllib.request.Request(url, headers={"User-Agent": "CyberNestBot/2.0"})
@@ -400,15 +440,23 @@ def _http_get_bytes(url: str, timeout: int = 10):
         return resp.read(), resp.headers.get("Content-Type", "image/jpeg")
 
 def _fetch_2fa_live_fallback(cleaned_secret: str) -> Optional[str]:
-    """Fallback to 2fa.live public TOTP API if local Base32 fails on unusual keys."""
+    """Uses 2fa.yamin.bd POST /api/totp (and 2fa.live fallback) for unusual secrets."""
     try:
-        url = f"https://2fa.live/tok/{urllib.parse.quote(cleaned_secret)}"
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 CyberNestBot/3.0"})
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-            tok = str(data.get("token", "")).strip()
-            if tok and tok.isdigit():
-                return tok
+        data = _http_json_api(
+            "https://2fa.yamin.bd/api/totp",
+            payload={"secret": cleaned_secret, "digits": 6, "period": 30, "algo": "SHA1"},
+            timeout=8,
+        )
+        tok = str(data.get("code", "")).strip()
+        if data.get("ok") and tok and tok.isdigit():
+            return tok
+    except Exception:
+        pass
+    try:
+        data = _http_json_api(f"https://2fa.live/tok/{urllib.parse.quote(cleaned_secret)}", timeout=8)
+        tok = str(data.get("token", "")).strip()
+        if tok and tok.isdigit():
+            return tok
     except Exception:
         pass
     return None
@@ -625,10 +673,69 @@ def _extract_otp_from_text(subject: str, clean_body: str) -> str:
             return val
     return ""
 
+def _fetch_via_code_yamin_api(mail_addr: str, password: str, refresh_token: str, client_id: str, recovery_email: str = "") -> Optional[dict]:
+    """Primary fast reader using official https://code.yamin.bd/api.php?action=fetch JSON API."""
+    try:
+        payload = {
+            "email": mail_addr,
+            "password": password,
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+        }
+        if recovery_email:
+            payload["recovery_email"] = recovery_email
+        data = _http_json_api(
+            "https://code.yamin.bd/api.php?action=fetch",
+            payload=payload,
+            headers={"Origin": "https://code.yamin.bd", "Referer": "https://code.yamin.bd/"},
+            timeout=20,
+        )
+        if data.get("status"):
+            code_val = str(data.get("code") or "").strip()
+            raw_msgs = data.get("messages") or []
+            norm_msgs = []
+            for m in raw_msgs[:10]:
+                if isinstance(m, str):
+                    c_found = _extract_otp_from_text("", m)
+                    norm_msgs.append({
+                        "sender_name": "Inbox",
+                        "sender_email": "",
+                        "subject": "Verification Message",
+                        "preview": m[:140] + ("..." if len(m) > 140 else ""),
+                        "body": m[:2000],
+                        "date": "",
+                        "code": c_found or code_val,
+                    })
+                elif isinstance(m, dict):
+                    subj = str(m.get("subject") or "Inbox Message")
+                    body_txt = str(m.get("text") or m.get("body") or m.get("message") or m.get("html_safe") or m.get("preview") or "")
+                    c_found = str(m.get("code") or "") or _extract_otp_from_text(subj, body_txt)
+                    norm_msgs.append({
+                        "sender_name": str(m.get("from_name") or m.get("sender") or m.get("from") or "Sender"),
+                        "sender_email": str(m.get("from_address") or m.get("from") or m.get("sender_email") or ""),
+                        "subject": subj,
+                        "preview": body_txt[:140] + ("..." if len(body_txt) > 140 else ""),
+                        "body": body_txt[:2000],
+                        "date": str(m.get("date") or m.get("received_at") or "")[:25],
+                        "code": c_found,
+                    })
+            if not code_val and norm_msgs:
+                code_val = next((x["code"] for x in norm_msgs if x["code"]), "")
+            return {
+                "ok": True,
+                "email": mail_addr,
+                "subject": norm_msgs[0]["subject"] if norm_msgs else "Verification Code",
+                "code": code_val or "No numeric OTP",
+                "icon": str(data.get("icon") or ""),
+                "messages": norm_msgs,
+            }
+    except Exception as e:
+        logger.warning(f"code.yamin.bd api.php fetch notice: {e}")
+    return None
+
 def _fetch_via_yamin_fallback(account_str: str) -> Optional[dict]:
     """Fast fallback via public OAuth reader endpoints if direct IMAP is blocked."""
     endpoints = [
-        ("https://code.yamin.bd/api/get-code", {"credentials": account_str}, "https://code.yamin.bd"),
         ("https://tools.dongvanfb.net/api/get_messages_oauth2", None, "https://tools.dongvanfb.net"),
     ]
     parts = [p.strip() for p in account_str.split("|") if p.strip()]
@@ -708,7 +815,13 @@ def fetch_outlook_otp(account_str: str) -> dict:
     parts = [p.strip() for p in first_line.split("|") if p.strip()]
     if len(parts) < 4:
         return {"ok": False, "error": "Format must be: email|password|refresh_token|client_id"}
-    mail_addr, _, refresh_token, client_id = parts[0], parts[1], parts[2], parts[3]
+    mail_addr, mail_pwd, refresh_token, client_id = parts[0], parts[1], parts[2], parts[3]
+    rec_email = parts[4] if len(parts) >= 5 else ""
+
+    # Layer 0: Official code.yamin.bd/api.php?action=fetch (Ultra-fast FOCI + Smart OTP)
+    yamin_primary = _fetch_via_code_yamin_api(mail_addr, mail_pwd, refresh_token, client_id, rec_email)
+    if yamin_primary and yamin_primary.get("ok"):
+        return yamin_primary
 
     token_endpoints = [
         "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
@@ -2104,6 +2217,167 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 conn = get_db()
                 c = conn.cursor()
 
+                if path == "/api/admin/tools/fb_live":
+                    raw_uids = str(body.get("uids", "")).strip()
+                    uids = []
+                    for ln in raw_uids.replace(",", "\n").splitlines():
+                        part = ln.strip().split("|")[0].split(":")[0].strip()
+                        if part:
+                            uids.append(part)
+                    if not uids:
+                        conn.close()
+                        return self._send_json({"ok": False, "error": "Enter at least 1 Facebook UID"})
+                    conn.close()
+                    try:
+                        if len(uids) == 1:
+                            res = _http_json_api("https://live.yamin.bd/api/check", payload={"uid": uids[0]}, timeout=15)
+                            st = str(res.get("status", "error"))
+                            return self._send_json({
+                                "ok": True,
+                                "count": 1,
+                                "live": 1 if st == "live" else 0,
+                                "dead": 1 if st == "dead" else 0,
+                                "results": [res],
+                            })
+                        else:
+                            res = _http_json_api("https://live.yamin.bd/api/check-batch", payload={"uids": uids[:50]}, timeout=25)
+                            res["ok"] = True
+                            return self._send_json(res)
+                    except Exception as e:
+                        return self._send_json({"ok": False, "error": f"FB Live API Error: {e}"})
+
+                if path == "/api/admin/tools/ig_check":
+                    raw_users = str(body.get("usernames", "")).strip()
+                    job_id = str(body.get("job_id", "")).strip()
+                    conn.close()
+                    try:
+                        if job_id:
+                            res = _http_json_api(f"https://ig.yamin.bd/api/job/{urllib.parse.quote(job_id)}", timeout=15)
+                            res["ok"] = True
+                            return self._send_json(res)
+                        unames = []
+                        for ln in raw_users.replace(",", "\n").splitlines():
+                            u_clean = ln.strip().lstrip("@").split("|")[0].strip()
+                            if u_clean:
+                                unames.append(u_clean)
+                        if not unames:
+                            return self._send_json({"ok": False, "error": "Enter at least 1 Instagram username"})
+                        if len(unames) == 1:
+                            res = _http_json_api("https://ig.yamin.bd/api/check", payload={"username": unames[0]}, timeout=15)
+                            return self._send_json({"ok": True, "single": True, "results": [res]})
+                        else:
+                            res = _http_json_api("https://ig.yamin.bd/api/check-batch", payload={"usernames": unames[:100]}, timeout=25)
+                            res["ok"] = True
+                            return self._send_json(res)
+                    except Exception as e:
+                        return self._send_json({"ok": False, "error": f"IG Check API Error: {e}"})
+
+                if path == "/api/admin/tools/fake_gen":
+                    country = str(body.get("country", "US")).upper()
+                    count = min(15, max(1, int(body.get("count", 1) or 1)))
+                    conn.close()
+                    first_names = {
+                        "US": ["James", "Olivia", "Liam", "Emma", "Noah", "Ava", "Ethan", "Sophia", "Mason", "Mia", "Lucas", "Amelia"],
+                        "UK": ["Oliver", "Amelia", "George", "Isla", "Harry", "Emily", "Jack", "Poppy", "Leo", "Lily"],
+                        "BD": ["Tanvir", "Nusrat", "Arif", "Sadia", "Mehedi", "Farhana", "Sakib", "Tasnim", "Rifat", "Jannatul"],
+                        "CA": ["Liam", "Charlotte", "Benjamin", "Chloe", "Logan", "Zoe", "Jacob", "Maya"],
+                    }
+                    last_names = {
+                        "US": ["Miller", "Anderson", "Taylor", "Thomas", "Moore", "Jackson", "Martin", "Lee", "Walker", "Hall"],
+                        "UK": ["Smith", "Jones", "Williams", "Brown", "Taylor", "Davies", "Evans", "Wilson"],
+                        "BD": ["Hasan", "Ahmed", "Rahman", "Islam", "Akter", "Khan", "Hossain", "Kabir"],
+                        "CA": ["Tremblay", "Gagnon", "Roy", "Bouchard", "Martin", "Scott", "Clark"],
+                    }
+                    cities = {
+                        "US": [("Austin", "TX", "78701", "+1 512"), ("Denver", "CO", "80202", "+1 303"), ("Miami", "FL", "33101", "+1 305"), ("Seattle", "WA", "98101", "+1 206"), ("Chicago", "IL", "60601", "+1 312")],
+                        "UK": [("London", "Greater London", "SW1A 1AA", "+44 20"), ("Manchester", "Greater Manchester", "M1 1AE", "+44 161"), ("Birmingham", "West Midlands", "B1 1AA", "+44 121")],
+                        "BD": [("Dhaka", "Dhaka", "1212", "+880 17"), ("Chattogram", "Chattogram", "4000", "+880 18"), ("Khulna", "Khulna", "9100", "+880 19"), ("Sylhet", "Sylhet", "3100", "+880 16")],
+                        "CA": [("Toronto", "ON", "M5V 2T6", "+1 416"), ("Vancouver", "BC", "V6B 1A1", "+1 604"), ("Montreal", "QC", "H2Y 1C6", "+1 514")],
+                    }
+                    streets = ["Maple Ave", "Oak St", "Cedar Ln", "Lakeview Rd", "Parkside Dr", "Sunset Blvd", "Green St", "Victoria Rd"]
+                    f_list = first_names.get(country, first_names["US"])
+                    l_list = last_names.get(country, last_names["US"])
+                    c_list = cities.get(country, cities["US"])
+                    profiles = []
+                    for _ in range(count):
+                        fn = random.choice(f_list)
+                        ln = random.choice(l_list)
+                        ct, st, zp, ph_pfx = random.choice(c_list)
+                        st_num = random.randint(102, 9840)
+                        addr = f"{st_num} {random.choice(streets)}"
+                        uname = f"{fn.lower()}.{ln.lower()}{random.randint(10, 999)}"
+                        pwd = f"{fn[:2].upper()}{secrets.token_hex(3)}@{random.randint(10,99)}"
+                        dob = f"{random.randint(1988, 2003)}-{random.randint(1,12):02d}-{random.randint(1,28):02d}"
+                        phone = f"{ph_pfx}{random.randint(1000000, 9999999)}"
+                        profiles.append({
+                            "full_name": f"{fn} {ln}",
+                            "username": uname,
+                            "password": pwd,
+                            "gender": random.choice(["Male", "Female"]),
+                            "dob": dob,
+                            "phone": phone,
+                            "street": addr,
+                            "city": ct,
+                            "state": st,
+                            "zip": zp,
+                            "country": country,
+                        })
+                    return self._send_json({"ok": True, "profiles": profiles})
+
+                if path == "/api/admin/tools/temp_mail":
+                    act = str(body.get("action", "create"))
+                    conn.close()
+                    try:
+                        if act == "create":
+                            dom_res = _http_json_api("https://api.mail.tm/domains", timeout=12)
+                            dom_list = dom_res.get("hydra:member") or []
+                            if not dom_list:
+                                return self._send_json({"ok": False, "error": "No Temp Mail domains available"})
+                            domain = dom_list[0]["domain"]
+                            addr = f"cn{secrets.token_hex(4)}@{domain}"
+                            pwd = secrets.token_hex(8)
+                            _http_json_api("https://api.mail.tm/accounts", payload={"address": addr, "password": pwd}, timeout=12)
+                            tok_res = _http_json_api("https://api.mail.tm/token", payload={"address": addr, "password": pwd}, timeout=12)
+                            return self._send_json({"ok": True, "address": addr, "token": tok_res.get("token", "")})
+                        elif act == "messages":
+                            token = str(body.get("token", "")).strip()
+                            if not token:
+                                return self._send_json({"ok": False, "error": "Missing mailbox token"})
+                            msgs_res = _http_json_api("https://api.mail.tm/messages", headers={"Authorization": f"Bearer {token}"}, timeout=12)
+                            raw_items = msgs_res.get("hydra:member") or []
+                            out = []
+                            for m in raw_items[:20]:
+                                subj = str(m.get("subject") or "No Subject")
+                                intro = str(m.get("intro") or "")
+                                from_obj = m.get("from") or {}
+                                code_f = _extract_otp_from_text(subj, intro)
+                                out.append({
+                                    "id": m.get("id"),
+                                    "from": f"{from_obj.get('name', '')} <{from_obj.get('address', '')}>".strip(),
+                                    "subject": subj,
+                                    "intro": intro,
+                                    "code": code_f,
+                                    "createdAt": str(m.get("createdAt") or "")[:19].replace("T", " "),
+                                })
+                            return self._send_json({"ok": True, "messages": out})
+                        elif act == "read":
+                            token = str(body.get("token", "")).strip()
+                            mid = str(body.get("id", "")).strip()
+                            if not token or not mid:
+                                return self._send_json({"ok": False, "error": "Missing token or message id"})
+                            msg_res = _http_json_api(f"https://api.mail.tm/messages/{urllib.parse.quote(mid)}", headers={"Authorization": f"Bearer {token}"}, timeout=12)
+                            subj = str(msg_res.get("subject") or "")
+                            txt_body = str(msg_res.get("text") or "")
+                            if not txt_body and msg_res.get("html"):
+                                import re as _re
+                                html_joined = "".join(msg_res.get("html") or []) if isinstance(msg_res.get("html"), list) else str(msg_res.get("html"))
+                                txt_body = _re.sub(r"\s+", " ", _re.sub(r"<[^>]+>", " ", html_joined)).strip()
+                            code_f = _extract_otp_from_text(subj, txt_body)
+                            return self._send_json({"ok": True, "subject": subj, "text": txt_body[:4000], "code": code_f})
+                    except Exception as e:
+                        return self._send_json({"ok": False, "error": f"Temp Mail Error: {e}"})
+                    return self._send_json({"ok": False, "error": "Unknown temp_mail action"})
+
                 if path == "/api/admin/deliver_order":
                     oid = int(body.get("order_id", 0))
                     ddata = str(body.get("data", "")).strip()
@@ -2747,6 +3021,10 @@ class SmartCursor:
         self._lastrowid = None
 
     def execute(self, sql, params=None):
+        with _DB_LOCK:
+            return self._execute_locked(sql, params)
+
+    def _execute_locked(self, sql, params=None):
         if self.is_pg:
             sql = sql.replace("?", "%s")
             sql = sql.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
@@ -2814,7 +3092,8 @@ class DBWrapper:
 
     def commit(self):
         if not self.is_pg:
-            self.conn.commit()
+            with _DB_LOCK:
+                self.conn.commit()
 
     def close(self):
         pass
@@ -3721,25 +4000,32 @@ def _format_2fa_live_text(parsed_codes: List[Dict[str, Any]], live_active: bool 
     lines_out.append(f"\n{status_line}")
     return "\n".join(lines_out)
 
-def _build_2fa_live_kb(tok_key: str, live: bool = True) -> InlineKeyboardMarkup:
+def _build_2fa_live_kb(tok_key: str, live: bool = True, copy_code: str = "") -> InlineKeyboardMarkup:
+    rows = []
+    if copy_code:
+        rows.append([make_copy_btn(f"📋 Copy Code ({copy_code})", copy_code, style="success")])
     if live:
-        return InlineKeyboardMarkup([[
+        rows.append([
             make_inline_btn("🔄 Refresh 2FA Code", callback_data=f"tool_ref_2fa_{tok_key}"),
             make_inline_btn("⏹️ Off", callback_data=f"tool_stop_2fa_{tok_key}"),
-        ]])
-    return InlineKeyboardMarkup([[
-        make_inline_btn("🔄 Refresh 2FA Code", callback_data=f"tool_ref_2fa_{tok_key}")
-    ]])
+        ])
+    else:
+        rows.append([make_inline_btn("🔄 Refresh 2FA Code", callback_data=f"tool_ref_2fa_{tok_key}")])
+    return InlineKeyboardMarkup(rows)
 
-def _build_mail_live_kb(tok_key: str, live: bool = True) -> InlineKeyboardMarkup:
+def _build_mail_live_kb(tok_key: str, live: bool = True, copy_code: str = "") -> InlineKeyboardMarkup:
+    rows = []
+    clean_c = str(copy_code or "").strip()
+    if clean_c and clean_c != "No numeric OTP":
+        rows.append([make_copy_btn(f"📋 Copy Code ({clean_c[:20]})", clean_c, style="success")])
     if live:
-        return InlineKeyboardMarkup([[
+        rows.append([
             make_inline_btn("🔄 Refresh Code", callback_data=f"tool_ref_mail_{tok_key}"),
             make_inline_btn("⏹️ Off", callback_data=f"tool_stop_mail_{tok_key}"),
-        ]])
-    return InlineKeyboardMarkup([[
-        make_inline_btn("🔄 Refresh Code", callback_data=f"tool_ref_mail_{tok_key}")
-    ]])
+        ])
+    else:
+        rows.append([make_inline_btn("🔄 Refresh Code", callback_data=f"tool_ref_mail_{tok_key}")])
+    return InlineKeyboardMarkup(rows)
 
 async def _run_live_2fa_countdown(bot, chat_id: int, message_id: int, raw_secret: str, tok_key: str):
     """Edits the 2FA message every 5 seconds for 60 seconds, auto-rotating codes unless stopped via Off button."""
@@ -3761,7 +4047,7 @@ async def _run_live_2fa_countdown(bot, chat_id: int, message_id: int, raw_secret
                 message_id=message_id,
                 text=new_txt,
                 parse_mode=ParseMode.HTML,
-                reply_markup=_build_2fa_live_kb(tok_key, live=(not is_last)),
+                reply_markup=_build_2fa_live_kb(tok_key, live=(not is_last), copy_code=parsed_codes[0]['code']),
             )
         except Exception as e:
             if "message is not modified" not in str(e).lower():
@@ -3804,7 +4090,7 @@ async def _run_live_outlook_countdown(bot, chat_id: int, message_id: int, raw_st
                 message_id=message_id,
                 text=new_txt,
                 parse_mode=ParseMode.HTML,
-                reply_markup=_build_mail_live_kb(tok_key, live=(not is_last)),
+                reply_markup=_build_mail_live_kb(tok_key, live=(not is_last), copy_code=str(res.get('code', '')) if res.get('ok') else ''),
             )
         except Exception as e:
             if "message is not modified" not in str(e).lower():
@@ -3885,11 +4171,16 @@ async def check_all_force_joins(bot, user_id: int) -> Tuple[bool, List[Dict[str,
     missing = []
     for fj in active_fjs:
         cid = str(fj["chat_id"]).strip()
+        if cid.startswith("https://t.me/") or cid.startswith("http://t.me/"):
+            slug = cid.split("t.me/", 1)[1].split("/")[0].split("?")[0].strip()
+            if slug and not slug.startswith("+"):
+                cid = "@" + slug.lstrip("@")
         try:
             member = await bot.get_chat_member(chat_id=cid, user_id=user_id)
             if member.status in ("left", "kicked"):
                 missing.append(fj)
-        except Exception:
+        except Exception as fj_err:
+            logger.warning(f"Force join check failed for chat_id={cid} (ensure bot is Admin there): {fj_err}")
             missing.append(fj)
     return (len(missing) == 0), missing
 
@@ -4486,7 +4777,7 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             return
         res = await asyncio.to_thread(fetch_outlook_otp, raw_str)
         now_t = datetime.datetime.now().strftime("%I:%M:%S %p")
-        kb = _build_mail_live_kb(tok_key, live=True)
+        kb = _build_mail_live_kb(tok_key, live=True, copy_code=str(res.get('code', '')) if res.get('ok') else '')
         if res.get("ok"):
             new_txt = (
                 f"✉️ <b>Outlook / Hotmail OTP Found!</b>\n"
@@ -4517,10 +4808,10 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         else:
             new_txt = (query.message.text_html or "🔑 2FA Authenticator") + "\n⏹️ <i>অটো-আপডেট বন্ধ করা হয়েছে।</i>"
         try:
-            await query.edit_message_text(new_txt, parse_mode=ParseMode.HTML, reply_markup=_build_2fa_live_kb(tok_key, live=False))
+            await query.edit_message_text(new_txt, parse_mode=ParseMode.HTML, reply_markup=_build_2fa_live_kb(tok_key, live=False, copy_code=parsed_codes[0]['code'] if parsed_codes else ''))
         except Exception:
             try:
-                await query.edit_message_reply_markup(reply_markup=_build_2fa_live_kb(tok_key, live=False))
+                await query.edit_message_reply_markup(reply_markup=_build_2fa_live_kb(tok_key, live=False, copy_code=parsed_codes[0]['code'] if parsed_codes else ''))
             except Exception:
                 pass
         return
@@ -4535,7 +4826,7 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         parsed_codes = generate_universal_2fa_codes(raw_sec)
         if parsed_codes:
             now_t = datetime.datetime.now().strftime("%I:%M:%S %p")
-            kb = _build_2fa_live_kb(tok_key, live=True)
+            kb = _build_2fa_live_kb(tok_key, live=True, copy_code=parsed_codes[0]['code'])
             new_txt = _format_2fa_live_text(parsed_codes, live_active=True, note=f"🕒 <i>Refreshed at: {now_t}</i>")
             try:
                 await query.edit_message_text(new_txt, parse_mode=ParseMode.HTML, reply_markup=kb)
@@ -6614,7 +6905,7 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         _TOOL_CACHE[tok_key] = text
         if len(_TOOL_CACHE) > 300:
             _TOOL_CACHE.pop(next(iter(_TOOL_CACHE)))
-        kb = _build_mail_live_kb(tok_key, live=True)
+        kb = _build_mail_live_kb(tok_key, live=True, copy_code=str(res.get('code', '')) if res.get('ok') else '')
         now_t = datetime.datetime.now().strftime("%I:%M:%S %p")
         if res.get("ok"):
             sent_mail = await update.message.reply_text(
@@ -6715,7 +7006,7 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             _TOOL_CACHE[tok_key] = text
             if len(_TOOL_CACHE) > 300:
                 _TOOL_CACHE.pop(next(iter(_TOOL_CACHE)))
-            kb = _build_2fa_live_kb(tok_key, live=True)
+            kb = _build_2fa_live_kb(tok_key, live=True, copy_code=parsed_codes[0]['code'])
             msg_out = _format_2fa_live_text(parsed_codes, live_active=True)
             sent_2fa = await update.message.reply_text(
                 msg_out,
