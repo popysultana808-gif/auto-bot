@@ -198,7 +198,7 @@
     }
     .top-actions { display: flex; align-items: center; gap: 8px; }
     .bal-pill {
-      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #ffffff;
       padding: 7px 12px;
       border-radius: 999px;
@@ -209,7 +209,7 @@
       gap: 6px;
       cursor: pointer;
       border: none;
-      box-shadow: 0 4px 12px rgba(255, 107, 0, 0.3);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
     }
     .bal-plus {
       width: 18px;
@@ -410,10 +410,10 @@
       transition: all 0.2s ease;
     }
     .cat-pill.active {
-      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #ffffff;
       border-color: transparent;
-      box-shadow: 0 4px 12px rgba(255, 107, 0, 0.28);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
     }
 
     .sec-title {
@@ -567,12 +567,12 @@
       border: none;
       border-radius: 12px;
       padding: 10px 14px;
-      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #ffffff;
       font-weight: 800;
       font-size: 13px;
       cursor: pointer;
-      box-shadow: 0 4px 12px rgba(255, 107, 0, 0.25);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
       transition: opacity 0.2s;
     }
     .btn-primary:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
@@ -873,7 +873,7 @@
       align-self: flex-start;
     }
     .chat-msg.user {
-      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #fff;
       align-self: flex-end;
     }
@@ -968,13 +968,13 @@
       height: 50px;
       border-radius: 16px;
       margin-top: -20px;
-      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #fff;
       display: flex;
       align-items: center;
       justify-content: center;
       font-size: 21px;
-      box-shadow: 0 8px 20px rgba(255, 107, 0, 0.35);
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
       border: 3px solid var(--bg);
     }
 
@@ -1039,7 +1039,7 @@
       width: 100%;
       max-width: 420px;
       background: rgba(17, 24, 39, 0.92);
-      border: 1.5px solid rgba(255, 107, 0, 0.35);
+      border: 1.5px solid rgba(0, 0, 0, 0.22);
       border-radius: 22px;
       padding: 22px 18px;
       text-align: center;
@@ -1075,7 +1075,7 @@
     }
     .fj-channel-btn:active {
       transform: scale(0.98);
-      background: rgba(255, 107, 0, 0.25);
+      background: rgba(0, 0, 0, 0.18);
     }
 
     /* MAILCODE STYLE OUTLOOK / HOTMAIL OTP READER */
@@ -1192,7 +1192,7 @@
       cursor: pointer;
     }
     .adm-tool-tab.active {
-      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
       color: #fff;
       border-color: transparent;
     }
@@ -3845,77 +3845,118 @@
         `;
       }
 
-      // 17. Store Studio: 16M+ Color Search, Bulk Discount, PDF Receipt, Sold Control, Top Selling & Product Details
+      // 17. Clean 5-Button Store Studio Hub (No Clutter)
       else if (sec === "store_studio") {
         badge.innerText = "🎨 STORE STUDIO";
-        const st = APP.studio;
-        const tc = st.theme_config || {};
-        const curBg = tc.bg || (APP.theme === "dark" ? "#070b14" : "#f4f6fb");
-        const curCard = tc.card || (APP.theme === "dark" ? "#111827" : "#ffffff");
-        const curAcc = tc.accent || "#ff6b00";
-        const curTxt = tc.text || (APP.theme === "dark" ? "#f8fafc" : "#0f172a");
-        const bulks = st.bulk_discounts || [];
-        const ts = st.top_selling || { enabled: true, pinned_ids: [] };
-        const fs = st.flash_sale || { enabled: false, title: "⚡ Flash Sale Live!", badge: "🔥 LIMITED OFFER", discount_pct: 10 };
-        const hiddenIds = st.sold_hidden_ids || [];
-
         box.innerHTML = `
-          <!-- Toggles Row -->
-          <div class="card">
-            <h4 style="margin:0 0 10px">⚙️ Store Controls</h4>
-            <div class="row-between" style="margin-bottom:8px">
-              <div><b>📄 Official PDF Receipt</b><div style="font-size:11px;color:var(--muted)">OFF করলে শুধু Receipt No. যাবে</div></div>
-              <button class="btn-primary" style="width:auto" onclick="studioAction('pdf_toggle')">${st.pdf_receipt_enabled ? "🟢 ON" : "🔴 OFF"}</button>
+          <div class="card" style="text-align:center;padding:12px">
+            <b style="font-size:15px">🎨 Store Studio & Controls</b>
+            <div style="font-size:11.5px;color:var(--muted);margin-top:3px">সহজে কাস্টমাইজ করতে নিচের যেকোনো একটি মেনু বেছে নিন:</div>
+          </div>
+          <div class="admin-btn-grid" style="margin-top:0">
+            <div class="adm-tile" onclick="openAdminSection('studio_theme')">
+              <div class="adm-tile-icon">🎨</div>
+              <b>1. Color & Theme</b>
+              <small>Light/Dark + 16M+ Color & Reset</small>
             </div>
-            <div class="row-between" style="margin-bottom:8px">
-              <div><b>🔥 Show Sold Count (All)</b><div style="font-size:11px;color:var(--muted)">১ ক্লিকে সব প্রোডাক্টের Sold Hide/Show</div></div>
-              <button class="btn-primary" style="width:auto" onclick="studioAction('sold_global_toggle')">${st.show_sold_global ? "🟢 SHOWN" : "🙈 HIDDEN"}</button>
+            <div class="adm-tile" onclick="openAdminSection('studio_toggles')">
+              <div class="adm-tile-icon">⚙️</div>
+              <b>2. Receipt & Ticker</b>
+              <small>PDF Receipt & Live Ticker ON/OFF</small>
+            </div>
+            <div class="adm-tile" onclick="openAdminSection('studio_bulk')">
+              <div class="adm-tile-icon">💎</div>
+              <b>3. Bulk Discount</b>
+              <small>% Percent or Fixed ৳ Off</small>
+            </div>
+            <div class="adm-tile" onclick="openAdminSection('studio_top_sold')">
+              <div class="adm-tile-icon">🔥</div>
+              <b>4. Top Selling & Sold</b>
+              <small>Hide/Show Sold & Pin Products</small>
+            </div>
+            <div class="adm-tile" style="grid-column:span 2" onclick="openAdminSection('studio_details_flash')">
+              <div class="row-between">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <div class="adm-tile-icon">📝</div>
+                  <div>
+                    <b>5. Product Details & Flash Sale</b>
+                    <small style="display:block">Edit Product Icon Cards & Countdown Timer</small>
+                  </div>
+                </div>
+                <span>➔</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      else if (sec === "studio_theme") {
+        badge.innerText = "🎨 COLOR & THEME";
+        const tc = APP.studio.theme_config || {};
+        const curMode = tc.mode || "dark";
+        const curAcc = tc.accent || "#ff6b00";
+        box.innerHTML = `
+          <div class="back-bar" style="margin-bottom:10px">
+            <button class="back-btn" onclick="openAdminSection('store_studio')">← Back to Studio</button>
+            <button class="btn-outline" style="color:var(--accent);border-color:var(--accent)" onclick="resetOfficialTheme()">🔄 Reset Official Color</button>
+          </div>
+
+          <div class="card">
+            <h4 style="margin:0 0 8px">1️⃣ Mode Select (Night / Bright)</h4>
+            <div class="row-between">
+              <button class="btn-outline" style="flex:1;padding:11px;${curMode === 'dark' ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="setStudioMode('dark')">🌙 Dark (Night)</button>
+              <button class="btn-outline" style="flex:1;padding:11px;${curMode === 'light' ? 'border-color:var(--accent);color:var(--accent);background:var(--accent-soft)' : ''}" onclick="setStudioMode('light')">☀️ Light (Bright)</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h4 style="margin:0 0 6px">2️⃣ Main Button & Accent Color (16M+)</h4>
+            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">কালারের নাম লিখে সার্চ করুন অথবা নিচের পিকার থেকে যেকোনো রঙ বাছুন (ব্যাকগ্রাউন্ড ও লেখা অটো ঠিক থাকবে):</p>
+            <input id="colorSearchIn" class="input" placeholder="🔍 Search color (e.g. Pink, Teal, Gold, Green, Orange)..." oninput="renderNamedColorSwatches()" />
+            <div class="swatch-grid" id="namedSwatchGrid"></div>
+
+            <div class="row-between" style="margin-top:12px;background:var(--card-2);padding:10px;border-radius:12px;border:1px solid var(--border)">
+              <div>
+                <b style="font-size:12.5px">🎛️ 16M+ Color Picker</b>
+                <div style="font-size:11px;color:var(--muted)">Tap box to pick any color</div>
+              </div>
+              <input type="color" id="cpAccent" value="${curAcc}" style="width:54px;height:38px;border:none;background:none;cursor:pointer" onchange="saveStudioAccentOnly(this.value)" />
+            </div>
+
+            <button class="btn-primary" style="margin-top:10px" onclick="saveStudioAccentOnly(document.getElementById('cpAccent').value)">💾 Save Color for All Users</button>
+          </div>
+        `;
+        renderNamedColorSwatches();
+      }
+
+      else if (sec === "studio_toggles") {
+        badge.innerText = "⚙️ RECEIPT & TICKER";
+        const st = APP.studio;
+        box.innerHTML = `
+          <div class="back-bar" style="margin-bottom:10px">
+            <button class="back-btn" onclick="openAdminSection('store_studio')">← Back to Studio</button>
+          </div>
+          <div class="card">
+            <h4 style="margin:0 0 12px">⚙️ Official Receipt & Ticker Controls</h4>
+            <div class="row-between" style="margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border)">
+              <div><b>📄 Official PDF Receipt</b><div style="font-size:11px;color:var(--muted)">OFF করলে শুধু Receipt No. যাবে</div></div>
+              <button class="btn-primary" style="width:auto" onclick="studioAction('pdf_toggle', {}, 'studio_toggles')">${st.pdf_receipt_enabled ? "🟢 ON" : "🔴 OFF"}</button>
             </div>
             <div class="row-between">
               <div><b>📡 Live Recent Order Ticker</b><div style="font-size:11px;color:var(--muted)">ব্যানারের নিচে লাইভ অর্ডার স্ট্রিপ</div></div>
-              <button class="btn-primary" style="width:auto" onclick="studioAction('ticker_toggle')">${st.live_ticker_enabled ? "🟢 ON" : "🔴 OFF"}</button>
+              <button class="btn-primary" style="width:auto" onclick="studioAction('ticker_toggle', {}, 'studio_toggles')">${st.live_ticker_enabled ? "🟢 ON" : "🔴 OFF"}</button>
             </div>
           </div>
+        `;
+      }
 
-          <!-- 16M+ Color & Searchable Theme Studio -->
-          <div class="card">
-            <h4 style="margin:0 0 6px">🎨 Theme & Color Studio (16M+ Colors)</h4>
-            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">যেকোনো কালারের নাম লিখে সার্চ করুন (যেমন: Pink, Teal, Gold, Green, Black) অথবা ১৬ মিলিয়ন পিকার ব্যবহার করুন:</p>
-            <input id="colorSearchIn" class="input" placeholder="🔍 Search color by name (e.g. Pink, Teal, Gold, Rose, Cyan)..." oninput="renderNamedColorSwatches()" />
-            <select id="colorTargetPart" class="input">
-              <option value="accent">🎯 Apply Searched Color to: Accent / Buttons</option>
-              <option value="bg">🖼️ Apply Searched Color to: Background</option>
-              <option value="card">🃏 Apply Searched Color to: Card</option>
-              <option value="text">🔤 Apply Searched Color to: Text</option>
-            </select>
-            <div class="swatch-grid" id="namedSwatchGrid"></div>
-
-            <div style="margin-top:12px;font-size:12px;font-weight:800">✨ 1-Click Premium Theme Presets:</div>
-            <div class="chip-row" style="justify-content:flex-start;margin-top:6px">
-              <button class="amt-chip" onclick="applyThemePreset('default')">🌙 Dark Orange (Default)</button>
-              <button class="amt-chip" onclick="applyThemePreset('teal')">🌊 Teal Mint</button>
-              <button class="amt-chip" onclick="applyThemePreset('pink')">🌸 Rose Pink</button>
-              <button class="amt-chip" onclick="applyThemePreset('emerald')">💚 Emerald</button>
-              <button class="amt-chip" onclick="applyThemePreset('purple')">👑 Royal Purple</button>
-              <button class="amt-chip" onclick="applyThemePreset('gold')">🏆 Gold Luxury</button>
-              <button class="amt-chip" onclick="applyThemePreset('blue')">💎 Ocean Blue</button>
-              <button class="amt-chip" onclick="applyThemePreset('mono')">⚫ Pure B&W</button>
-            </div>
-
-            <div style="margin-top:10px;font-size:12px;font-weight:800">🎛️ Manual 16M+ Color Pickers:</div>
-            <div class="grid" style="margin-top:6px;gap:8px">
-              <div class="card" style="margin:0;padding:8px"><small>Accent/Btn</small><input type="color" id="cpAccent" value="${curAcc}" style="width:100%;height:34px;border:none;background:none"></div>
-              <div class="card" style="margin:0;padding:8px"><small>Background</small><input type="color" id="cpBg" value="${curBg}" style="width:100%;height:34px;border:none;background:none"></div>
-              <div class="card" style="margin:0;padding:8px"><small>Card Color</small><input type="color" id="cpCard" value="${curCard}" style="width:100%;height:34px;border:none;background:none"></div>
-              <div class="card" style="margin:0;padding:8px"><small>Text Color</small><input type="color" id="cpText" value="${curTxt}" style="width:100%;height:34px;border:none;background:none"></div>
-            </div>
-            <div class="row-between" style="margin-top:10px">
-              <button class="btn-outline" style="flex:1" onclick="applyThemePreset('default')">🔄 Reset</button>
-              <button class="btn-primary" style="flex:2" onclick="saveStudioThemeFromPickers()">💾 Save Theme for All Users</button>
-            </div>
+      else if (sec === "studio_bulk") {
+        badge.innerText = "💎 BULK DISCOUNT";
+        const bulks = APP.studio.bulk_discounts || [];
+        box.innerHTML = `
+          <div class="back-bar" style="margin-bottom:10px">
+            <button class="back-btn" onclick="openAdminSection('store_studio')">← Back to Studio</button>
           </div>
-
-          <!-- Bulk Discount Manager (% or Fixed Taka) -->
           <div class="card">
             <h4 style="margin:0 0 8px">💎 Bulk Discount Manager (% or Fixed ৳)</h4>
             <div class="row-between">
@@ -3927,29 +3968,74 @@
               <input id="bkVal" type="number" class="input" style="margin:0;flex:1" placeholder="Value (e.g. 5)" />
             </div>
             <button class="btn-primary" style="margin-top:8px" onclick="studioAddBulkTier()">➕ Add Bulk Tier</button>
-            <div style="margin-top:8px">
+            <div style="margin-top:12px">
               ${bulks.map((b, i) => `
-                <div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
+                <div class="row-between" style="padding:8px 0;border-bottom:1px solid var(--border);font-size:12.5px">
                   <span><b>${b.min_qty}+ pcs</b> ➔ ${b.type === 'fixed' ? `৳${b.value} OFF` : `${b.value}% OFF`}</span>
                   <button class="btn-outline" style="color:var(--red);padding:4px 8px" onclick="studioDelBulkTier(${i})">🗑️</button>
                 </div>
-              `).join("") || `<small style="color:var(--muted)">No bulk discount tiers added.</small>`}
+              `).join("") || `<small style="color:var(--muted)">No bulk discount tiers added yet.</small>`}
+            </div>
+          </div>
+        `;
+      }
+
+      else if (sec === "studio_top_sold") {
+        badge.innerText = "🔥 TOP SELLING & SOLD";
+        const st = APP.studio;
+        const ts = st.top_selling || { enabled: true, pinned_ids: [] };
+        const hiddenIds = st.sold_hidden_ids || [];
+        box.innerHTML = `
+          <div class="back-bar" style="margin-bottom:10px">
+            <button class="back-btn" onclick="openAdminSection('store_studio')">← Back to Studio</button>
+          </div>
+          <div class="card">
+            <div class="row-between">
+              <div><b>🔥 Show Sold Count (All Products)</b><div style="font-size:11px;color:var(--muted)">১ ক্লিকে সব প্রোডাক্টের Sold Hide/Show</div></div>
+              <button class="btn-primary" style="width:auto" onclick="studioAction('sold_global_toggle', {}, 'studio_top_sold')">${st.show_sold_global ? "🟢 SHOWN" : "🙈 HIDDEN"}</button>
             </div>
           </div>
 
-          <!-- Top Selling Manager -->
           <div class="card">
-            <h4 style="margin:0 0 8px">🔥 Top Selling Manager</h4>
+            <h4 style="margin:0 0 8px">🔥 Top Selling Section</h4>
             <div class="row-between" style="margin-bottom:8px">
-              <span>Show Top Selling Section</span>
+              <span>Show Top Selling on Home</span>
               <input type="checkbox" id="tsEnChk" ${ts.enabled !== false ? "checked" : ""} style="width:20px;height:20px" />
             </div>
-            <label style="font-size:11px;font-weight:700">Pin Specific Product IDs (comma separated, blank = auto):</label>
-            <input id="tsPinIn" class="input" value="${(ts.pinned_ids || []).join(",")}" placeholder="e.g. 101, 201, 301" />
+            <label style="font-size:11px;font-weight:700">Pin Product IDs (comma separated, blank = auto):</label>
+            <input id="tsPinIn" class="input" value="${(ts.pinned_ids || []).join(",")}" placeholder="e.g. 101, 201" />
             <button class="btn-primary" onclick="studioSaveTopSelling()">💾 Save Top Selling</button>
           </div>
 
-          <!-- Flash Sale Countdown Manager -->
+          <div class="card">
+            <h4 style="margin:0 0 8px">👁️ Per-Product Sold Count</h4>
+            <div style="max-height:240px;overflow-y:auto">
+              ${APP.products.map(p => {
+                const isH = hiddenIds.includes(Number(p.id));
+                return `<div class="row-between" style="padding:7px 0;border-bottom:1px solid var(--border);font-size:12px">
+                  <span>${escHtml(p.sub_name)} — ${escHtml(p.name)}</span>
+                  <button class="btn-outline" style="padding:4px 9px;font-size:11px" onclick="studioAction('sold_prod_toggle', {product_id:${p.id}}, 'studio_top_sold')">${isH ? "🙈 Hidden" : "👁️ Visible"}</button>
+                </div>`;
+              }).join("")}
+            </div>
+          </div>
+        `;
+      }
+
+      else if (sec === "studio_details_flash") {
+        badge.innerText = "📝 DETAILS & FLASH";
+        const fs = APP.studio.flash_sale || { enabled: false, title: "⚡ Flash Sale Live!" };
+        box.innerHTML = `
+          <div class="back-bar" style="margin-bottom:10px">
+            <button class="back-btn" onclick="openAdminSection('store_studio')">← Back to Studio</button>
+          </div>
+          <div class="card">
+            <h4 style="margin:0 0 8px">📝 Edit Product Details Icon Cards</h4>
+            <select id="pdEditSel" class="input" onchange="studioLoadProdDetails()"></select>
+            <textarea id="pdEditLines" rows="4" placeholder="1 feature line per row..."></textarea>
+            <button class="btn-primary" onclick="studioSaveProdDetails()">💾 Save Details Lines</button>
+          </div>
+
           <div class="card">
             <h4 style="margin:0 0 8px">⚡ Flash Sale Countdown Banner</h4>
             <div class="row-between" style="margin-bottom:8px">
@@ -3960,30 +4046,7 @@
             <input id="fsHoursIn" type="number" class="input" value="6" placeholder="Duration in Hours (e.g. 6)" />
             <button class="btn-primary" onclick="studioSaveFlashSale()">💾 Save Flash Sale</button>
           </div>
-
-          <!-- Product Details Icon Cards Editor -->
-          <div class="card">
-            <h4 style="margin:0 0 8px">📝 Edit Product Details Cards</h4>
-            <select id="pdEditSel" class="input" onchange="studioLoadProdDetails()"></select>
-            <textarea id="pdEditLines" rows="4" placeholder="1 feature line per row..."></textarea>
-            <button class="btn-primary" onclick="studioSaveProdDetails()">💾 Save Details Lines</button>
-          </div>
-
-          <!-- Per-Product Sold Count Hide/Show -->
-          <div class="card">
-            <h4 style="margin:0 0 8px">👁️ Per-Product Sold Count (Hide/Show)</h4>
-            <div style="max-height:200px;overflow-y:auto">
-              ${APP.products.map(p => {
-                const isH = hiddenIds.includes(Number(p.id));
-                return `<div class="row-between" style="padding:6px 0;border-bottom:1px solid var(--border);font-size:12px">
-                  <span>${escHtml(p.sub_name)} — ${escHtml(p.name)}</span>
-                  <button class="btn-outline" style="padding:4px 9px;font-size:11px" onclick="studioAction('sold_prod_toggle', {product_id:${p.id}})">${isH ? "🙈 Hidden" : "👁️ Visible"}</button>
-                </div>`;
-              }).join("")}
-            </div>
-          </div>
         `;
-        renderNamedColorSwatches();
         const pdSel = document.getElementById("pdEditSel");
         if (pdSel) {
           pdSel.innerHTML = APP.products.map(p => `<option value="${p.id}">${escHtml(p.sub_name)} — ${escHtml(p.name)}</option>`).join("");
@@ -3991,7 +4054,7 @@
         }
       }
 
-      // 16. Admin-Only Private Tools Hub (Temp Mail, FB Live, IG Check, Fake Name/Addr)
+            // 16. Admin-Only Private Tools Hub (Temp Mail, FB Live, IG Check, Fake Name/Addr)
       else if (sec === "admin_tools") {
         badge.innerText = "🛠️ ADMIN TOOLS (PRIVATE)";
         box.innerHTML = `
@@ -5185,33 +5248,37 @@
 
     function pickSearchedColor(hex) {
       haptic("light");
-      const target = document.getElementById("colorTargetPart")?.value || "accent";
-      if (target === "accent") document.getElementById("cpAccent").value = hex;
-      if (target === "bg") document.getElementById("cpBg").value = hex;
-      if (target === "card") document.getElementById("cpCard").value = hex;
-      if (target === "text") document.getElementById("cpText").value = hex;
-      saveStudioThemeFromPickers();
+      const cp = document.getElementById("cpAccent");
+      if (cp) cp.value = hex;
+      saveStudioAccentOnly(hex);
     }
 
-    function applyThemePreset(key) {
-      const p = THEME_PRESETS[key] || THEME_PRESETS.default;
-      if (document.getElementById("cpAccent")) {
-        document.getElementById("cpAccent").value = p.accent;
-        document.getElementById("cpBg").value = p.bg;
-        document.getElementById("cpCard").value = p.card;
-        document.getElementById("cpText").value = p.text;
+    async function setStudioMode(mode) {
+      haptic("light");
+      const tc = Object.assign({}, APP.studio.theme_config || {}, { mode });
+      await saveStudioTheme(tc);
+      openAdminSection("studio_theme");
+    }
+
+    async function saveStudioAccentOnly(hex) {
+      const tc = Object.assign({}, APP.studio.theme_config || {}, { accent: hex });
+      await saveStudioTheme(tc);
+    }
+
+    async function resetOfficialTheme() {
+      haptic("medium");
+      APP.studio.theme_config = {};
+      const root = document.documentElement.style;
+      ["--bg", "--card", "--card-2", "--text", "--accent", "--accent-2", "--accent-soft"].forEach(v => root.removeProperty(v));
+      document.body.classList.add("dark");
+      APP.theme = "dark";
+      try { localStorage.setItem("cn_theme", "dark"); } catch (e) {}
+      syncUserHeaderAndProfile();
+      const r = await api("/api/admin/store_studio", { action: "save_theme", theme_config: {} });
+      if (r.ok) {
+        showToast("🔄 Official CyberNest Color Restored!");
+        openAdminSection("studio_theme");
       }
-      saveStudioTheme(p);
-    }
-
-    function saveStudioThemeFromPickers() {
-      const tc = {
-        accent: document.getElementById("cpAccent").value,
-        bg: document.getElementById("cpBg").value,
-        card: document.getElementById("cpCard").value,
-        text: document.getElementById("cpText").value,
-      };
-      saveStudioTheme(tc);
     }
 
     async function saveStudioTheme(tc) {
@@ -5224,13 +5291,26 @@
     function applyCustomThemeFromStudio() {
       const tc = APP.studio.theme_config || {};
       const root = document.documentElement.style;
-      if (tc.bg) root.setProperty("--bg", tc.bg);
-      if (tc.card) root.setProperty("--card", tc.card);
-      if (tc.accent) root.setProperty("--accent", tc.accent);
-      if (tc.text) root.setProperty("--text", tc.text);
+      if (tc.mode === "light") {
+        document.body.classList.remove("dark");
+        APP.theme = "light";
+      } else if (tc.mode === "dark") {
+        document.body.classList.add("dark");
+        APP.theme = "dark";
+      }
+      // Never override bg/card/text with messy custom colors; keep clean official Light/Dark contrast
+      ["--bg", "--card", "--card-2", "--text"].forEach(v => root.removeProperty(v));
+      if (tc.accent) {
+        root.setProperty("--accent", tc.accent);
+        root.setProperty("--accent-2", _darkenHex(tc.accent, 28));
+        root.setProperty("--accent-soft", _hexToRgba(tc.accent, 0.14));
+      } else {
+        ["--accent", "--accent-2", "--accent-soft"].forEach(v => root.removeProperty(v));
+      }
+      syncUserHeaderAndProfile();
     }
 
-    async function studioAction(action, extra = {}) {
+    async function studioAction(action, extra = {}, returnSec = "store_studio") {
       const r = await api("/api/admin/store_studio", Object.assign({ action }, extra));
       if (r.ok && r.studio) {
         APP.studio = Object.assign({}, APP.studio, r.studio);
@@ -5238,7 +5318,7 @@
         renderGroupedBrands();
         renderLiveTickerAndFlash();
         if (!document.getElementById("admSubView").classList.contains("hidden")) {
-          openAdminSection("store_studio");
+          openAdminSection(returnSec);
         }
         showToast("✅ Updated!");
       }
@@ -5250,18 +5330,18 @@
       const vl = parseFloat(document.getElementById("bkVal").value || 0);
       if (mq < 2 || vl <= 0) return showToast("⚠️ Enter valid Min Qty (>=2) & Value");
       const list = [...(APP.studio.bulk_discounts || []), { min_qty: mq, type: tp, value: vl }];
-      await studioAction("save_bulk", { bulk_discounts: list });
+      await studioAction("save_bulk", { bulk_discounts: list }, "studio_bulk");
     }
 
     async function studioDelBulkTier(idx) {
       const list = (APP.studio.bulk_discounts || []).filter((_, i) => i !== idx);
-      await studioAction("save_bulk", { bulk_discounts: list });
+      await studioAction("save_bulk", { bulk_discounts: list }, "studio_bulk");
     }
 
     async function studioSaveTopSelling() {
       const enabled = document.getElementById("tsEnChk").checked;
       const pinned_ids = document.getElementById("tsPinIn").value.split(",").map(x => parseInt(x.trim())).filter(Boolean);
-      await studioAction("save_top_selling", { top_selling: { enabled, pinned_ids } });
+      await studioAction("save_top_selling", { top_selling: { enabled, pinned_ids } }, "studio_top_sold");
     }
 
     async function studioSaveFlashSale() {
@@ -5269,7 +5349,7 @@
       const title = document.getElementById("fsTitleIn").value.trim() || "⚡ Flash Sale Live!";
       const hrs = parseFloat(document.getElementById("fsHoursIn").value || 6);
       const end_ts = enabled ? Math.floor(Date.now() / 1000) + Math.floor(hrs * 3600) : 0;
-      await studioAction("save_flash_sale", { flash_sale: { enabled, title, badge: "🔥 FLASH SALE", end_ts } });
+      await studioAction("save_flash_sale", { flash_sale: { enabled, title, badge: "🔥 FLASH SALE", end_ts } }, "studio_details_flash");
     }
 
     function studioLoadProdDetails() {
@@ -5283,7 +5363,7 @@
     async function studioSaveProdDetails() {
       const pid = document.getElementById("pdEditSel")?.value;
       const lines = (document.getElementById("pdEditLines")?.value || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-      await studioAction("save_prod_details", { product_id: pid, details: lines });
+      await studioAction("save_prod_details", { product_id: pid, details: lines }, "studio_details_flash");
     }
 
     let _TICKER_IDX = 0;
