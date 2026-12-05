@@ -1659,6 +1659,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 "menu_layout": get_menu_layout(),
                 "ai_custom_rules": get_setting("ai_custom_rules", ""),
                 "unread_notifs": unread_n,
+                "studio": get_studio_config(),
+                "recent_orders": _get_recent_orders_for_ticker(),
             })
 
         if path == "/api/user/balance":
@@ -2028,7 +2030,11 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                         else:
                             conn.close()
                             return self._send_json({"ok": False, "error": f"Coupon {coupon} is only valid for {crow['product_name']}"})
-                total_bdt = prod["price_bdt"] * qty * (1 - disc / 100.0)
+                file_fmt = str(body.get("file_format", "xlsx")).lower()
+                if file_fmt not in ("txt", "xlsx"):
+                    file_fmt = "xlsx"
+                bulk_total, _, _ = calc_bulk_discount(prod["price_bdt"], qty)
+                total_bdt = bulk_total * (1 - disc / 100.0)
                 c.execute("SELECT balance_bdt, name, username FROM users WHERE user_id = ?", (uid,))
                 urow = c.fetchone()
                 bal = float(urow["balance_bdt"] or 0.0)
@@ -2079,16 +2085,26 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                                 await bot_inst.send_message(chat_id=uid, text=msg_card, parse_mode=ParseMode.HTML)
                                 if "MAIL" in prod["cat_name"].upper():
                                     try:
-                                        ex_bio = generate_excel_delivery(items, full_name, receipt_no)
-                                        await bot_inst.send_document(
-                                            chat_id=uid,
-                                            document=InputFile(ex_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
-                                            caption=f"📂 <b>Excel Data Backup:</b> <code>{receipt_no}</code>",
-                                            parse_mode=ParseMode.HTML,
-                                        )
+                                        if file_fmt == "txt":
+                                            tx_bio = generate_txt_delivery(items, full_name, receipt_no)
+                                            await bot_inst.send_document(
+                                                chat_id=uid,
+                                                document=InputFile(tx_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.txt"),
+                                                caption=f"📄 <b>TXT Data File:</b> <code>{receipt_no}</code>",
+                                                parse_mode=ParseMode.HTML,
+                                            )
+                                        else:
+                                            ex_bio = generate_excel_delivery(items, full_name, receipt_no)
+                                            await bot_inst.send_document(
+                                                chat_id=uid,
+                                                document=InputFile(ex_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
+                                                caption=f"📂 <b>Excel Data Backup:</b> <code>{receipt_no}</code>",
+                                                parse_mode=ParseMode.HTML,
+                                            )
                                     except Exception:
                                         pass
                             else:
+                                fmt_lbl = "TXT (.txt)" if file_fmt == "txt" else "Excel (.xlsx)"
                                 bulk_msg = (
                                     f"🎉 <b>আপনার অর্ডার সফলভাবে সম্পন্ন হয়েছে!</b>\n"
                                     f"─────────────────────────────\n"
@@ -2096,35 +2112,54 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                                     f"📦 <b>প্রোডাক্ট:</b> {full_name}\n"
                                     f"🔢 <b>পরিমাণ:</b> {qty} টি | <b>মোট পরিশোধ:</b> {format_price(total_bdt)} BDT\n"
                                     f"─────────────────────────────\n"
-                                    f"📂 <b>আপনার সবকটি {qty} টি অ্যাকাউন্ট/মেইল নিচের এক্সেল ফাইলে সুন্দরভাবে সাজিয়ে দেওয়া হলো।</b>"
+                                    f"📂 <b>আপনার সবকটি {qty} টি অ্যাকাউন্ট নিচের {fmt_lbl} ফাইলে দেওয়া হলো।</b>"
                                 )
                                 await bot_inst.send_message(chat_id=uid, text=bulk_msg, parse_mode=ParseMode.HTML)
                                 try:
-                                    ex_bio = generate_excel_delivery(items, full_name, receipt_no)
+                                    if file_fmt == "txt":
+                                        tx_bio = generate_txt_delivery(items, full_name, receipt_no)
+                                        await bot_inst.send_document(
+                                            chat_id=uid,
+                                            document=InputFile(tx_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.txt"),
+                                            caption=f"📄 <b>Accounts TXT File:</b> <code>{receipt_no}</code> ({qty} pcs)",
+                                            parse_mode=ParseMode.HTML,
+                                        )
+                                    else:
+                                        ex_bio = generate_excel_delivery(items, full_name, receipt_no)
+                                        await bot_inst.send_document(
+                                            chat_id=uid,
+                                            document=InputFile(ex_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
+                                            caption=f"📂 <b>Accounts Excel File:</b> <code>{receipt_no}</code> ({qty} pcs)",
+                                            parse_mode=ParseMode.HTML,
+                                        )
+                                except Exception:
+                                    pass
+                            if get_setting("pdf_receipt_enabled", "1") == "1":
+                                try:
+                                    pdf_bio = generate_pdf_receipt(
+                                        receipt_no=receipt_no, date_str=now_str, day_name=day_name,
+                                        customer_name=u_fullname, telegram_id=uid, username=u_username,
+                                        item_desc=full_name, category_name=prod["cat_name"],
+                                        qty=qty, unit_price=prod["price_bdt"], total_bdt=total_bdt,
+                                        bot_username=bot_info.username,
+                                    )
                                     await bot_inst.send_document(
                                         chat_id=uid,
-                                        document=InputFile(ex_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
-                                        caption=f"📂 <b>Accounts Excel File:</b> <code>{receipt_no}</code> ({qty} pcs)",
+                                        document=InputFile(pdf_bio, filename=f"Receipt_{receipt_no}.pdf"),
+                                        caption=f"🧾 <b>Official Payment Receipt:</b> <code>{receipt_no}</code>",
                                         parse_mode=ParseMode.HTML,
                                     )
                                 except Exception:
                                     pass
-                            try:
-                                pdf_bio = generate_pdf_receipt(
-                                    receipt_no=receipt_no, date_str=now_str, day_name=day_name,
-                                    customer_name=u_fullname, telegram_id=uid, username=u_username,
-                                    item_desc=full_name, category_name=prod["cat_name"],
-                                    qty=qty, unit_price=prod["price_bdt"], total_bdt=total_bdt,
-                                    bot_username=bot_info.username,
-                                )
-                                await bot_inst.send_document(
-                                    chat_id=uid,
-                                    document=InputFile(pdf_bio, filename=f"Receipt_{receipt_no}.pdf"),
-                                    caption=f"🧾 <b>Official Payment Receipt:</b> <code>{receipt_no}</code>",
-                                    parse_mode=ParseMode.HTML,
-                                )
-                            except Exception:
-                                pass
+                            else:
+                                try:
+                                    await bot_inst.send_message(
+                                        chat_id=uid,
+                                        text=f"🧾 <b>Order Receipt No:</b> <code>{receipt_no}</code>",
+                                        parse_mode=ParseMode.HTML,
+                                    )
+                                except Exception:
+                                    pass
                             try:
                                 await bot_inst.send_message(
                                     chat_id=SUPER_ADMIN_ID,
@@ -2142,7 +2177,7 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                             await post_transaction_to_channel(bot_inst, receipt_no, u_fullname, uid, full_name, qty, total_bdt)
 
                         asyncio.run_coroutine_threadsafe(_deliver_web_auto(), _GLOBAL_EVENT_LOOP)
-                    return self._send_json({"ok": True, "message": "✅ অর্ডার সফল! আপনার টেলিগ্রাম ইনবক্সে One-Tap Copy নোট ও অফিশিয়াল PDF রিসিট পাঠানো হয়েছে।"})
+                    return self._send_json({"ok": True, "receipt_no": receipt_no, "product_name": full_name, "delivered_items": items, "message": "✅ অর্ডার সফল! আপনার অ্যাকাউন্ট ও রিসিট নিচে এবং টেলিগ্রাম ইনবক্সে পাঠানো হয়েছে।"})
                 else:
                     c.execute("""
                         INSERT INTO orders (receipt_no, user_id, product_id, product_name, category_name, quantity, unit_price, total_bdt, total_usdt, status, order_date, day_of_week)
@@ -2168,22 +2203,23 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                                 f"⏳ <b>ডেলিভারি সময়:</b> আগামী ১৫ থেকে ৩০ মিনিটের মধ্যে এডমিন আপনার ইনবক্সে সার্ভিসটি ডেলিভারি পাঠাবে।"
                             )
                             await bot_inst.send_message(chat_id=uid, text=confirm_msg, parse_mode=ParseMode.HTML)
-                            try:
-                                pdf_bio = generate_pdf_receipt(
-                                    receipt_no=receipt_no, date_str=now_str, day_name=day_name,
-                                    customer_name=u_fullname, telegram_id=uid, username=u_username,
-                                    item_desc=full_name, category_name=prod["cat_name"],
-                                    qty=qty, unit_price=prod["price_bdt"], total_bdt=total_bdt,
-                                    bot_username=bot_info.username,
-                                )
-                                await bot_inst.send_document(
-                                    chat_id=uid,
-                                    document=InputFile(pdf_bio, filename=f"Receipt_{receipt_no}.pdf"),
-                                    caption=f"🧾 <b>Official Payment Receipt:</b> <code>{receipt_no}</code>",
-                                    parse_mode=ParseMode.HTML,
-                                )
-                            except Exception:
-                                pass
+                            if get_setting("pdf_receipt_enabled", "1") == "1":
+                                try:
+                                    pdf_bio = generate_pdf_receipt(
+                                        receipt_no=receipt_no, date_str=now_str, day_name=day_name,
+                                        customer_name=u_fullname, telegram_id=uid, username=u_username,
+                                        item_desc=full_name, category_name=prod["cat_name"],
+                                        qty=qty, unit_price=prod["price_bdt"], total_bdt=total_bdt,
+                                        bot_username=bot_info.username,
+                                    )
+                                    await bot_inst.send_document(
+                                        chat_id=uid,
+                                        document=InputFile(pdf_bio, filename=f"Receipt_{receipt_no}.pdf"),
+                                        caption=f"🧾 <b>Official Payment Receipt:</b> <code>{receipt_no}</code>",
+                                        parse_mode=ParseMode.HTML,
+                                    )
+                                except Exception:
+                                    pass
                             adm_kb = colorize_markup(InlineKeyboardMarkup([
                                 [InlineKeyboardButton(f"🚀 Deliver Order #{oid}", callback_data=f"adm_fulfill_{oid}")],
                                 [InlineKeyboardButton(f"❌ Cancel & Refund #{oid}", callback_data=f"adm_refund_{oid}")]
@@ -2321,6 +2357,51 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                     elif act == "read":
                         return self._send_json(_temp_mail_read(str(body.get("token", "")).strip(), str(body.get("id", "")).strip()))
                     return self._send_json({"ok": False, "error": "Unknown temp_mail action"})
+
+                if path == "/api/admin/store_studio":
+                    act = str(body.get("action", "save"))
+                    if act == "pdf_toggle":
+                        cur = get_setting("pdf_receipt_enabled", "1")
+                        set_setting("pdf_receipt_enabled", "0" if cur == "1" else "1")
+                    elif act == "sold_global_toggle":
+                        cur = get_setting("show_sold_global", "0")
+                        set_setting("show_sold_global", "0" if cur == "1" else "1")
+                    elif act == "sold_prod_toggle":
+                        pid_s = int(body.get("product_id", 0))
+                        raw_h = get_setting("sold_hidden_ids_json", "[]")
+                        try:
+                            hlist = json.loads(raw_h)
+                        except Exception:
+                            hlist = []
+                        if pid_s in hlist:
+                            hlist.remove(pid_s)
+                        else:
+                            hlist.append(pid_s)
+                        set_setting("sold_hidden_ids_json", json.dumps(hlist))
+                    elif act == "ticker_toggle":
+                        cur = get_setting("live_ticker_enabled", "1")
+                        set_setting("live_ticker_enabled", "0" if cur == "1" else "1")
+                    elif act == "save_theme":
+                        set_setting("theme_config_json", json.dumps(body.get("theme_config", {}), ensure_ascii=False))
+                    elif act == "save_bulk":
+                        set_setting("bulk_discounts_json", json.dumps(body.get("bulk_discounts", []), ensure_ascii=False))
+                    elif act == "save_top_selling":
+                        set_setting("top_selling_config_json", json.dumps(body.get("top_selling", {}), ensure_ascii=False))
+                    elif act == "save_flash_sale":
+                        set_setting("flash_sale_json", json.dumps(body.get("flash_sale", {}), ensure_ascii=False))
+                    elif act == "save_prod_details":
+                        pid_s = str(body.get("product_id", ""))
+                        lines = body.get("details", [])
+                        raw_m = get_setting("prod_details_map_json", "{}")
+                        try:
+                            dmap = json.loads(raw_m)
+                        except Exception:
+                            dmap = {}
+                        if pid_s:
+                            dmap[pid_s] = lines
+                            set_setting("prod_details_map_json", json.dumps(dmap, ensure_ascii=False))
+                    conn.close()
+                    return self._send_json({"ok": True, "studio": get_studio_config()})
 
                 if path == "/api/admin/deliver_order":
                     oid = int(body.get("order_id", 0))
@@ -4595,6 +4676,14 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
     if data.startswith("calc_noop_"):
         return
 
+    if data.startswith("calc_fmt_"):
+        parts = data.split("_")
+        prod_id = int(parts[2])
+        qty = int(parts[3])
+        fmt = parts[4]
+        await process_order(query, prod_id, qty, file_format=fmt)
+        return
+
     if data.startswith("calc_confirm_"):
         all_joined, missing_fj = await check_all_force_joins(context.bot, user_id)
         if not all_joined:
@@ -4616,7 +4705,27 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         parts = data.split("_")
         prod_id = int(parts[2])
         qty = int(parts[3])
-        await process_order(query, prod_id, qty)
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT c.name as cat_name FROM products p JOIN subcategories s ON p.subcategory_id = s.id JOIN categories c ON s.category_id = c.id WHERE p.id = ?", (prod_id,))
+        prow = c.fetchone()
+        conn.close()
+        cat_n = (prow["cat_name"] if prow else "").lower()
+        if "mail" in cat_n:
+            fmt_kb = colorize_markup(InlineKeyboardMarkup([
+                [
+                    InlineKeyboardButton("📄 TXT File (.txt)", callback_data=f"calc_fmt_{prod_id}_{qty}_txt"),
+                    InlineKeyboardButton("📊 Excel File (.xlsx)", callback_data=f"calc_fmt_{prod_id}_{qty}_xlsx"),
+                ],
+                [InlineKeyboardButton("< Back", callback_data=f"usr_prod_{prod_id}")],
+            ]))
+            await query.message.reply_text(
+                "📂 <b>ফাইল ফরম্যাট নির্বাচন করুন:</b>\nআপনি কোন ফরম্যাটে মেইলগুলো পেতে চান?",
+                parse_mode=ParseMode.HTML,
+                reply_markup=fmt_kb,
+            )
+            return
+        await process_order(query, prod_id, qty, file_format="xlsx")
         return
 
     if data.startswith("qty_"):
@@ -5056,7 +5165,7 @@ async def render_purchase_summary(query_or_message, prod_id: int, quantity: int 
     target = query_or_message.message if hasattr(query_or_message, "message") else query_or_message
     await target.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
 
-async def process_order(query, prod_id: int, quantity: int):
+async def process_order(query, prod_id: int, quantity: int, file_format: str = "xlsx"):
     try:
         user_id = query.from_user.id
         user_name = query.from_user.full_name
@@ -5079,7 +5188,7 @@ async def process_order(query, prod_id: int, quantity: int):
             await query.message.reply_text("প্রোডাক্ট পাওয়া যায়নি।")
             return
 
-        total_bdt = prod["price_bdt"] * quantity
+        total_bdt, _, _ = calc_bulk_discount(prod["price_bdt"], quantity)
         total_usdt = prod["price_usdt"] * quantity
 
         if user_balance < total_bdt:
@@ -5138,15 +5247,24 @@ async def process_order(query, prod_id: int, quantity: int):
                 await query.message.reply_text(card_text, parse_mode=ParseMode.HTML)
                 if "MAIL" in prod["cat_name"].upper():
                     try:
-                        excel_bio = generate_excel_delivery(items_content, full_product_name, receipt_no)
-                        await query.message.reply_document(
-                            document=InputFile(excel_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
-                            caption=f"📂 <b>Excel Data Backup:</b> <code>{receipt_no}</code>",
-                            parse_mode=ParseMode.HTML,
-                        )
+                        if file_format == "txt":
+                            tx_bio = generate_txt_delivery(items_content, full_product_name, receipt_no)
+                            await query.message.reply_document(
+                                document=InputFile(tx_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.txt"),
+                                caption=f"📄 <b>TXT Data File:</b> <code>{receipt_no}</code>",
+                                parse_mode=ParseMode.HTML,
+                            )
+                        else:
+                            excel_bio = generate_excel_delivery(items_content, full_product_name, receipt_no)
+                            await query.message.reply_document(
+                                document=InputFile(excel_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
+                                caption=f"📂 <b>Excel Data Backup:</b> <code>{receipt_no}</code>",
+                                parse_mode=ParseMode.HTML,
+                            )
                     except Exception:
                         pass
             else:
+                fmt_lbl = "TXT (.txt)" if file_format == "txt" else "Excel (.xlsx)"
                 bulk_msg = (
                     f"🎉 <b>আপনার অর্ডার সফলভাবে সম্পন্ন হয়েছে!</b>\n"
                     f"─────────────────────────────\n"
@@ -5154,41 +5272,52 @@ async def process_order(query, prod_id: int, quantity: int):
                     f"📦 <b>প্রোডাক্ট:</b> {full_product_name}\n"
                     f"🔢 <b>পরিমাণ:</b> {quantity} টি | <b>মোট পরিশোধ:</b> {format_price(total_bdt)} BDT\n"
                     f"─────────────────────────────\n"
-                    f"📂 <b>আপনার সবকটি {quantity} টি অ্যাকাউন্ট/মেইল নিচের এক্সেল ফাইলে সুন্দরভাবে সাজিয়ে দেওয়া হলো।</b>"
+                    f"📂 <b>আপনার সবকটি {quantity} টি অ্যাকাউন্ট নিচের {fmt_lbl} ফাইলে দেওয়া হলো।</b>"
                 )
                 await query.message.reply_text(bulk_msg, parse_mode=ParseMode.HTML)
                 try:
-                    excel_bio = generate_excel_delivery(items_content, full_product_name, receipt_no)
+                    if file_format == "txt":
+                        tx_bio = generate_txt_delivery(items_content, full_product_name, receipt_no)
+                        await query.message.reply_document(
+                            document=InputFile(tx_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.txt"),
+                            caption=f"📄 <b>Accounts TXT File:</b> <code>{receipt_no}</code> ({quantity} pcs)",
+                            parse_mode=ParseMode.HTML,
+                        )
+                    else:
+                        excel_bio = generate_excel_delivery(items_content, full_product_name, receipt_no)
+                        await query.message.reply_document(
+                            document=InputFile(excel_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
+                            caption=f"📂 <b>Accounts Excel File:</b> <code>{receipt_no}</code> ({quantity} pcs)",
+                            parse_mode=ParseMode.HTML,
+                        )
+                except Exception:
+                    pass
+
+            if get_setting("pdf_receipt_enabled", "1") == "1":
+                try:
+                    pdf_bio = generate_pdf_receipt(
+                        receipt_no=receipt_no,
+                        date_str=now_str,
+                        day_name=day_name,
+                        customer_name=user_name,
+                        telegram_id=user_id,
+                        username=username,
+                        item_desc=full_product_name,
+                        category_name=prod["cat_name"],
+                        qty=quantity,
+                        unit_price=prod["price_bdt"],
+                        total_bdt=total_bdt,
+                        bot_username=bot_info.username,
+                    )
                     await query.message.reply_document(
-                        document=InputFile(excel_bio, filename=f"{receipt_no}_{prod['name'].replace(' ', '_')}.xlsx"),
-                        caption=f"📂 <b>Accounts Excel File:</b> <code>{receipt_no}</code> ({quantity} pcs)",
+                        document=InputFile(pdf_bio, filename=f"Receipt_{receipt_no}.pdf"),
+                        caption=f"🧾 <b>Official Payment Receipt:</b> <code>{receipt_no}</code>",
                         parse_mode=ParseMode.HTML,
                     )
                 except Exception:
                     pass
-
-            try:
-                pdf_bio = generate_pdf_receipt(
-                    receipt_no=receipt_no,
-                    date_str=now_str,
-                    day_name=day_name,
-                    customer_name=user_name,
-                    telegram_id=user_id,
-                    username=username,
-                    item_desc=full_product_name,
-                    category_name=prod["cat_name"],
-                    qty=quantity,
-                    unit_price=prod["price_bdt"],
-                    total_bdt=total_bdt,
-                    bot_username=bot_info.username,
-                )
-                await query.message.reply_document(
-                    document=InputFile(pdf_bio, filename=f"Receipt_{receipt_no}.pdf"),
-                    caption=f"🧾 <b>Official Payment Receipt:</b> <code>{receipt_no}</code>",
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
+            else:
+                await query.message.reply_text(f"🧾 <b>Receipt No:</b> <code>{receipt_no}</code>", parse_mode=ParseMode.HTML)
 
             try:
                 await get_bot(query).send_message(
@@ -5311,6 +5440,79 @@ _GEN_LAST_NAMES = [
     "Lewis", "Robinson", "Walker", "Young", "Allen", "King", "Wright", "Scott",
     "Torres", "Nguyen", "Hill", "Flores", "Green", "Adams", "Nelson", "Baker",
 ]
+
+
+def _get_recent_orders_for_ticker() -> List[Dict[str, str]]:
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("""
+            SELECT o.product_name, o.quantity, o.order_date, u.name as uname
+            FROM orders o LEFT JOIN users u ON o.user_id = u.user_id
+            WHERE o.status = 'completed'
+            ORDER BY o.id DESC LIMIT 8
+        """)
+        rows = c.fetchall()
+        conn.close()
+        out = []
+        for r in rows:
+            nm = (r["uname"] or "Customer").split()[0]
+            out.append({"name": nm, "product": r["product_name"], "qty": str(r["quantity"])})
+        return out
+    except Exception:
+        return []
+
+def get_studio_config() -> Dict[str, Any]:
+    def _j(k, d):
+        raw = get_setting(k, "")
+        if raw:
+            try:
+                return json.loads(raw)
+            except Exception:
+                pass
+        return d
+    return {
+        "pdf_receipt_enabled": get_setting("pdf_receipt_enabled", "1") == "1",
+        "show_sold_global": get_setting("show_sold_global", "0") == "1",
+        "live_ticker_enabled": get_setting("live_ticker_enabled", "1") == "1",
+        "sold_hidden_ids": _j("sold_hidden_ids_json", []),
+        "bulk_discounts": _j("bulk_discounts_json", []),
+        "top_selling": _j("top_selling_config_json", {"enabled": True, "pinned_ids": []}),
+        "flash_sale": _j("flash_sale_json", {"enabled": False, "title": "⚡ Flash Sale Live!", "badge": "🔥 LIMITED OFFER", "discount_pct": 10, "end_ts": 0}),
+        "theme_config": _j("theme_config_json", {}),
+        "prod_details_map": _j("prod_details_map_json", {}),
+    }
+
+def calc_bulk_discount(unit_price: float, qty: int) -> Tuple[float, float, str]:
+    """Returns (subtotal_after_bulk, discount_amount, label)."""
+    subtotal = float(unit_price) * int(qty)
+    tiers = get_studio_config().get("bulk_discounts") or []
+    best = None
+    for t in tiers:
+        try:
+            mq = int(t.get("min_qty", 0))
+            if qty >= mq and mq > 0:
+                if best is None or mq > int(best.get("min_qty", 0)):
+                    best = t
+        except Exception:
+            continue
+    if not best:
+        return subtotal, 0.0, ""
+    dtype = best.get("type", "pct")
+    val = float(best.get("value", 0) or 0)
+    if dtype == "fixed":
+        disc_amt = min(subtotal, max(0.0, val))
+        lbl = f"Bulk ({best['min_qty']}+ pcs: -৳{val:.0f})"
+    else:
+        disc_amt = subtotal * (min(95.0, max(0.0, val)) / 100.0)
+        lbl = f"Bulk ({best['min_qty']}+ pcs: -{val:.0f}%)"
+    return max(0.0, subtotal - disc_amt), disc_amt, lbl
+
+def generate_txt_delivery(items: List[str], product_name: str, receipt_no: str) -> io.BytesIO:
+    content = "\n".join(str(x).strip() for x in items if str(x).strip())
+    bio = io.BytesIO(content.encode("utf-8"))
+    bio.seek(0)
+    return bio
 
 def _get_name_uname_stock_counts() -> Dict[str, int]:
     conn = get_db()
@@ -5542,6 +5744,9 @@ def build_admin_dashboard_markup(pend_dep: int, pend_ord: int) -> InlineKeyboard
         [
             InlineKeyboardButton("📢 Force Join Manager", callback_data="adm_fj_mgr"),
             InlineKeyboardButton("🎛️ Menu Layout Manager", callback_data="adm_menu_layout"),
+        ],
+        [
+            InlineKeyboardButton("🟢 PDF Receipt: ON" if get_setting("pdf_receipt_enabled", "1") == "1" else "🔴 PDF Receipt: OFF", callback_data="adm_toggle_pdf_receipt"),
         ],
         [
             InlineKeyboardButton("🛠️ Admin Tools (Name/2FA/Mail)", callback_data="adm_gen_tools"),
@@ -5864,6 +6069,13 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         set_user_state(user_id, "ADMIN_WAITING_RECEIPT_CODE", {})
         await query.message.reply_text("🧾 <b>রিসিপ্ট কোডটি লিখুন:</b>", parse_mode=ParseMode.HTML)
         return
+
+    if data == "adm_toggle_pdf_receipt":
+        cur_p = get_setting("pdf_receipt_enabled", "1")
+        new_p = "0" if cur_p == "1" else "1"
+        set_setting("pdf_receipt_enabled", new_p)
+        await query.answer(f"PDF Receipt {'চালু (ON) ✅' if new_p == '1' else 'বন্ধ (OFF — শুধু Receipt No. যাবে) 🔴'}", show_alert=True)
+        data = "adm_root"
 
     if data == "adm_toggle_autosales":
         _AUTO_SALES_ACTIVE = not _AUTO_SALES_ACTIVE
