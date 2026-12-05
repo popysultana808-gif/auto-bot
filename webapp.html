@@ -2250,16 +2250,21 @@
     }
 
     async function api(path, body = null) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 9000);
       try {
         const opts = {
           method: body ? "POST" : "GET",
-          headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData }
+          headers: { "Content-Type": "application/json", "X-Telegram-Init-Data": initData },
+          signal: ctrl.signal
         };
         if (body) opts.body = JSON.stringify(body);
         const res = await fetch(path, opts);
+        clearTimeout(timer);
         return await res.json();
       } catch (e) {
-        return { ok: false, error: "Network preview mode" };
+        clearTimeout(timer);
+        return { ok: false, error: "Network timeout or preview mode" };
       }
     }
 
@@ -2321,7 +2326,14 @@
       APP.user.is_admin = true;
     }
 
+    // Safety net: never leave user stuck on Splash Screen for more than 4.5s
+    setTimeout(() => {
+      const sp = document.getElementById("splash");
+      if (sp) sp.classList.add("hide");
+    }, 4500);
+
     async function boot() {
+      try {
       const data = await api("/api/init");
       if (data && !data.error && data.user) {
         APP.user = data.user;
@@ -2367,31 +2379,37 @@
       if (!window._cnLiveSyncStarted) {
         window._cnLiveSyncStarted = true;
         setInterval(async () => {
-          const fresh = await api("/api/init");
-          if (fresh && !fresh.error && fresh.user) {
-            APP.user = fresh.user;
-            APP.products = fresh.products || APP.products;
+          if (document.hidden) return;
+          const balRes = await api("/api/user/balance");
+          if (balRes && balRes.ok) {
+            APP.user.balance_bdt = balRes.balance_bdt;
+            APP.user.total_orders = balRes.total_orders;
+            APP.user.total_spent = balRes.total_spent;
+            APP.user.cancelled_orders = balRes.cancelled_orders;
+            if (balRes.vip) APP.user.vip = balRes.vip;
             syncUserHeaderAndProfile();
             if (APP.activeBrandGroup) recalcBrandOrder();
-            if (fresh.unread_notifs > 0) document.getElementById("notifDot").style.display = "block";
+            if (balRes.unread_notifs > 0) document.getElementById("notifDot").style.display = "block";
           }
-          if (!document.getElementById("page-admin").classList.contains("hidden") &&
-              !document.getElementById("admDashboardHome").classList.contains("hidden")) {
-            loadAdminOverview();
-          }
-        }, 6000);
+        }, 15000);
         document.addEventListener("visibilitychange", async () => {
           if (!document.hidden) {
-            const fresh = await api("/api/init");
-            if (fresh && !fresh.error && fresh.user) {
-              APP.user = fresh.user;
+            const balRes = await api("/api/user/balance");
+            if (balRes && balRes.ok) {
+              APP.user.balance_bdt = balRes.balance_bdt;
               syncUserHeaderAndProfile();
             }
           }
         });
       }
-
-      setTimeout(() => document.getElementById("splash").classList.add("hide"), 450);
+      } catch (bootErr) {
+        console.warn("Boot fallback:", bootErr);
+      } finally {
+        setTimeout(() => {
+          const sp = document.getElementById("splash");
+          if (sp) sp.classList.add("hide");
+        }, 350);
+      }
     }
 
     function renderForceJoinGate(missingChannels) {
