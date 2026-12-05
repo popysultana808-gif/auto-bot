@@ -320,6 +320,7 @@
     }
     .slide-card {
       color: #ffffff;
+      background: linear-gradient(135deg, #2e0249 0%, #570a57 50%, #ff6b00 100%);
       padding: 18px 16px 26px;
       min-height: 132px;
       display: flex;
@@ -2344,8 +2345,8 @@
         APP.settings = data.settings || APP.settings;
         if (data.studio) APP.studio = Object.assign({}, APP.studio, data.studio);
         if (data.recent_orders) APP.recentOrders = data.recent_orders;
-        applyCustomThemeFromStudio();
-        renderLiveTickerAndFlash();
+        try { applyCustomThemeFromStudio(); } catch (e) { console.warn("Theme err:", e); }
+        try { renderLiveTickerAndFlash(); } catch (e) { console.warn("Ticker err:", e); }
         if (data.unread_notifs > 0) document.getElementById("notifDot").style.display = "block";
 
         // Full-Screen Force Join Gate check before showing main store UI
@@ -2368,13 +2369,17 @@
         loadSamplePreviewData();
       }
 
-      syncUserHeaderAndProfile();
-      initBannerSlider();
-      renderCategories();
-      renderTopSelling();
-      renderGroupedBrands();
-      applyLanguageLabels();
-      updateCalcDisplay();
+      [
+        syncUserHeaderAndProfile,
+        initBannerSlider,
+        renderCategories,
+        renderTopSelling,
+        renderGroupedBrands,
+        applyLanguageLabels,
+        updateCalcDisplay
+      ].forEach(fn => {
+        try { fn(); } catch (e) { console.error("Render step failed:", fn.name, e); }
+      });
 
       if (!window._cnLiveSyncStarted) {
         window._cnLiveSyncStarted = true;
@@ -2597,8 +2602,9 @@
     }
 
     function isProductSoldVisible(pid) {
-      if (!APP.studio.show_sold_global) return false;
-      const hiddenIds = APP.studio.sold_hidden_ids || [];
+      const st = APP.studio || {};
+      if (!st.show_sold_global) return false;
+      const hiddenIds = Array.isArray(st.sold_hidden_ids) ? st.sold_hidden_ids.map(Number) : [];
       return !hiddenIds.includes(Number(pid));
     }
 
@@ -5325,7 +5331,7 @@
       } else {
         ["--accent", "--accent-2", "--accent-soft"].forEach(v => root.removeProperty(v));
       }
-      syncUserHeaderAndProfile();
+      try { syncUserHeaderAndProfile(); } catch (e) {}
     }
 
     async function studioAction(action, extra = {}, returnSec = "store_studio") {
