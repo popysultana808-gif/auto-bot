@@ -1741,7 +1741,7 @@
               <div class="adm-tile-icon">🛠️</div>
               <div>
                 <b>16. Admin Private Tools Hub</b>
-                <small style="display:block">Temp Mail • FB Live Checker • IG Check • Fake Name & Address</small>
+                <small style="display:block">Temp Mail • FB Live Checker • IG Check • FB/IG Name Generator</small>
               </div>
             </div>
             <span>➔</span>
@@ -3456,7 +3456,7 @@
             <button class="adm-tool-tab active" id="atab-tempmail" onclick="switchAdminToolTab('tempmail')">📧 Temp Mail</button>
             <button class="adm-tool-tab" id="atab-fblive" onclick="switchAdminToolTab('fblive')">📘 FB Live</button>
             <button class="adm-tool-tab" id="atab-igcheck" onclick="switchAdminToolTab('igcheck')">📸 IG Check</button>
-            <button class="adm-tool-tab" id="atab-fakegen" onclick="switchAdminToolTab('fakegen')">🎭 Fake ID</button>
+            <button class="adm-tool-tab" id="atab-fakegen" onclick="switchAdminToolTab('fakegen')">👤 Name Gen</button>
           </div>
 
           <div id="atool-tempmail" class="card">
@@ -3490,23 +3490,34 @@
           </div>
 
           <div id="atool-fakegen" class="card hidden">
-            <h4 style="margin:0 0 6px">🎭 Fake Name & Address Generator</h4>
+            <h4 style="margin:0 0 6px">👤 Name & Username Generator (FB / IG)</h4>
+            <div id="ngStatsLine" style="font-size:11.5px;color:var(--muted);margin-bottom:8px">Loading stock stats...</div>
             <div class="row-between">
-              <select id="fgCountry" class="input" style="flex:1">
-                <option value="US">🇺🇸 United States</option>
-                <option value="UK">🇬🇧 United Kingdom</option>
-                <option value="BD">🇧🇩 Bangladesh</option>
-                <option value="CA">🇨🇦 Canada</option>
+              <select id="ngSource" class="input" style="flex:1">
+                <option value="auto">🤖 Auto Generate</option>
+                <option value="stock">📦 Uploaded Stock</option>
               </select>
-              <select id="fgCount" class="input" style="width:95px">
-                <option value="1">1x</option>
-                <option value="3">3x</option>
-                <option value="5">5x</option>
-                <option value="10">10x</option>
+              <select id="ngKind" class="input" style="flex:1">
+                <option value="fb_name">📘 FB Name (First + Last)</option>
+                <option value="ig_name">📸 IG Name Only</option>
+                <option value="ig_both">🆔 IG Name + Username</option>
+                <option value="uname">🆔 Username Only</option>
               </select>
             </div>
-            <button class="btn-primary" onclick="admRunFakeGen()">🎲 Generate Identity</button>
+            <button class="btn-primary" onclick="admRunNameGen()">⚡ Generate Next</button>
             <div id="fgResult" style="margin-top:12px"></div>
+
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
+            <h4 style="margin:0 0 6px">📤 Upload Name / Username Stock</h4>
+            <select id="ngUpType" class="input">
+              <option value="name">👤 Names (1 per line)</option>
+              <option value="username">🆔 Instagram Usernames (1 per line)</option>
+            </select>
+            <textarea id="ngUpLines" rows="3" placeholder="Paste names or usernames (1 per line)..."></textarea>
+            <div class="row-between">
+              <button class="btn-primary" style="flex:2" onclick="admUploadNameStock()">📤 Upload Stock</button>
+              <button class="btn-outline" style="flex:1;color:var(--red)" onclick="admClearNameStock()">🗑️ Clear</button>
+            </div>
           </div>
         `;
       }
@@ -4382,6 +4393,7 @@
         if (panel) panel.classList.toggle("hidden", k !== t);
         if (tab) tab.classList.toggle("active", k === t);
       });
+      if (t === "fakegen") admLoadNameGenStats();
     }
 
     async function admTempMailCreate() {
@@ -4502,30 +4514,84 @@
       `).join("") || `<div style="font-size:12px;color:var(--muted)">No results returned.</div>`;
     }
 
-    async function admRunFakeGen() {
-      const country = document.getElementById("fgCountry").value;
-      const count = document.getElementById("fgCount").value;
+    function _renderNgStats(st) {
+      const el = document.getElementById("ngStatsLine");
+      if (el && st) {
+        el.innerHTML = `📦 Name Stock: <b>${st.n_rem}/${st.n_tot}</b> • 🆔 Username Stock: <b>${st.u_rem}/${st.u_tot}</b>`;
+      }
+    }
+
+    async function admLoadNameGenStats() {
+      const r = await api("/api/admin/tools/name_gen", { action: "stats" });
+      if (r.ok && r.stats) _renderNgStats(r.stats);
+    }
+
+    async function admRunNameGen() {
+      const source = document.getElementById("ngSource").value;
+      const kind = document.getElementById("ngKind").value;
       const box = document.getElementById("fgResult");
-      const r = await api("/api/admin/tools/fake_gen", { country, count });
-      if (!r.ok || !r.profiles) return showToast("❌ Failed to generate");
-      box.innerHTML = r.profiles.map((p, idx) => {
-        const fullTxt = `${p.full_name} | ${p.street}, ${p.city}, ${p.state} ${p.zip}, ${p.country} | ${p.phone} | ${p.username}:${p.password}`;
-        return `
+      const r = await api("/api/admin/tools/name_gen", { action: "generate", source, kind });
+      if (r.stats) _renderNgStats(r.stats);
+      if (!r.ok) {
+        box.innerHTML = `<div class="card" style="background:var(--red-soft);border-color:var(--red);color:var(--red);margin:0">❌ ${escHtml(r.error || "Failed")}</div>`;
+        return;
+      }
+      if (kind === "fb_name") {
+        const fn = r.first_name || "";
+        const ln = r.last_name || fn;
+        box.innerHTML = `
           <div class="inbox-msg-card">
-            <div class="row-between" style="margin-bottom:6px">
-              <b>#${idx + 1} ${escHtml(p.full_name)} (${escHtml(p.gender)})</b>
-              <button class="btn-outline" style="padding:4px 9px;font-size:11px" onclick="copyText('${escHtml(fullTxt)}')">📋 Copy All</button>
-            </div>
-            <div style="font-size:12px;line-height:1.6">
-              <div><b>Street:</b> <code onclick="copyText('${escHtml(p.street)}')">${escHtml(p.street)}</code></div>
-              <div><b>City/State/Zip:</b> <code onclick="copyText('${escHtml(p.city + ', ' + p.state + ' ' + p.zip)}')">${escHtml(p.city)}, ${escHtml(p.state)} ${escHtml(p.zip)}</code></div>
-              <div><b>Phone:</b> <code onclick="copyText('${escHtml(p.phone)}')">${escHtml(p.phone)}</code></div>
-              <div><b>DOB:</b> <code>${escHtml(p.dob)}</code></div>
-              <div><b>User / Pass:</b> <code onclick="copyText('${escHtml(p.username)}')">${escHtml(p.username)}</code> / <code onclick="copyText('${escHtml(p.password)}')">${escHtml(p.password)}</code></div>
-            </div>
+            <div style="font-size:11px;color:var(--muted);margin-bottom:6px">📘 Facebook Name (${escHtml(r.meta)})</div>
+            <div class="copy-box"><span>First: <b>${escHtml(fn)}</b></span><button class="btn-outline" onclick="copyText('${escHtml(fn)}')">📋 Copy</button></div>
+            <div class="copy-box"><span>Last: <b>${escHtml(ln)}</b></span><button class="btn-outline" onclick="copyText('${escHtml(ln)}')">📋 Copy</button></div>
           </div>
         `;
-      }).join("");
+      } else if (kind === "ig_name") {
+        box.innerHTML = `
+          <div class="inbox-msg-card">
+            <div style="font-size:11px;color:var(--muted);margin-bottom:6px">📸 Instagram Name (${escHtml(r.meta)})</div>
+            <div class="copy-box"><b>${escHtml(r.full_name)}</b><button class="btn-outline" onclick="copyText('${escHtml(r.full_name)}')">📋 Copy</button></div>
+          </div>
+        `;
+      } else if (kind === "ig_both") {
+        box.innerHTML = `
+          <div class="inbox-msg-card">
+            <div style="font-size:11px;color:var(--muted);margin-bottom:6px">📸 Instagram Name + Username (${escHtml(r.meta)})</div>
+            <div class="copy-box"><span>Name: <b>${escHtml(r.full_name)}</b></span><button class="btn-outline" onclick="copyText('${escHtml(r.full_name)}')">📋 Copy</button></div>
+            <div class="copy-box"><span>User: <b>${escHtml(r.username)}</b></span><button class="btn-outline" onclick="copyText('${escHtml(r.username)}')">📋 Copy</button></div>
+          </div>
+        `;
+      } else {
+        box.innerHTML = `
+          <div class="inbox-msg-card">
+            <div style="font-size:11px;color:var(--muted);margin-bottom:6px">🆔 Username (${escHtml(r.meta)})</div>
+            <div class="copy-box"><b>${escHtml(r.username)}</b><button class="btn-outline" onclick="copyText('${escHtml(r.username)}')">📋 Copy</button></div>
+          </div>
+        `;
+      }
+    }
+
+    async function admUploadNameStock() {
+      const stock_type = document.getElementById("ngUpType").value;
+      const lines = document.getElementById("ngUpLines").value.trim();
+      if (!lines) return showToast("⚠️ Paste names or usernames first");
+      const r = await api("/api/admin/tools/name_gen", { action: "upload", stock_type, lines });
+      if (r.ok) {
+        document.getElementById("ngUpLines").value = "";
+        if (r.stats) _renderNgStats(r.stats);
+        showToast(`✅ Uploaded ${r.added} items!`);
+      } else {
+        showToast("❌ Upload failed");
+      }
+    }
+
+    async function admClearNameStock() {
+      const stock_type = document.getElementById("ngUpType").value;
+      const r = await api("/api/admin/tools/name_gen", { action: "clear", stock_type });
+      if (r.ok) {
+        if (r.stats) _renderNgStats(r.stats);
+        showToast("🗑️ Stock cleared!");
+      }
     }
   </script>
 </body>
