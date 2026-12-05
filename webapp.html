@@ -1127,6 +1127,78 @@
       padding: 12px;
       margin-bottom: 10px;
     }
+
+    /* PREMIUM QUICK TOOLS STRIP & STICKY CHECKOUT BAR */
+    .quick-strip {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .quick-chip {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+      transition: transform 0.15s ease;
+    }
+    .quick-chip:active { transform: scale(0.97); }
+    .quick-chip-ico {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 17px;
+      flex-shrink: 0;
+    }
+    .sticky-checkout {
+      position: fixed;
+      bottom: 70px;
+      left: 0;
+      right: 0;
+      background: var(--card);
+      border-top: 1px solid var(--border);
+      padding: 10px 14px;
+      z-index: 62;
+      box-shadow: 0 -6px 24px rgba(0,0,0,0.12);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .adm-tool-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .adm-tool-tab {
+      padding: 9px 6px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 800;
+      text-align: center;
+      cursor: pointer;
+    }
+    .adm-tool-tab.active {
+      background: linear-gradient(135deg, #ff7a1a, #ff4500);
+      color: #fff;
+      border-color: transparent;
+    }
+    .pill-live { background: var(--green-soft); color: var(--green); padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .pill-dead { background: var(--red-soft); color: var(--red); padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; }
+    .pill-warn { background: var(--accent-soft); color: var(--accent); padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 800; }
   </style>
 </head>
 <body>
@@ -1218,6 +1290,18 @@
       </div>
     </div>
 
+    <!-- Quick Access Public Tools Strip -->
+    <div class="quick-strip">
+      <div class="quick-chip" onclick="haptic();switchPage('tools');switchTool('2fa')">
+        <div class="quick-chip-ico">🔑</div>
+        <div><b style="font-size:12.5px;display:block">2FA Code</b><small style="font-size:10.5px;color:var(--muted)">Live TOTP + Copy</small></div>
+      </div>
+      <div class="quick-chip" onclick="haptic();switchPage('tools');switchTool('outlook')">
+        <div class="quick-chip-ico">✉️</div>
+        <div><b style="font-size:12.5px;display:block">Mail OTP</b><small style="font-size:10.5px;color:var(--muted)">Hotmail / Outlook</small></div>
+      </div>
+    </div>
+
     <!-- Category Pills -->
     <div class="cat-row" id="catRow"></div>
 
@@ -1300,9 +1384,22 @@
           <span id="lblWalletBal">Your Wallet Balance</span>
           <b id="bdWalletBal">৳0</b>
         </div>
+        <div id="bdQuickTopUpWrap" class="hidden" style="margin-top:8px">
+          <button class="btn-outline" style="width:100%;border-color:var(--accent);color:var(--accent)" id="bdQuickTopUpBtn" onclick="quickTopUpFromBrand()">⚡ Quick Top-Up Needed Amount</button>
+        </div>
       </div>
 
       <button class="btn-primary" id="bdConfirmBtn" onclick="confirmBrandOrder()">🛒 Confirm & Buy Now</button>
+      <div style="height:56px"></div>
+    </div>
+
+    <!-- Sticky Checkout Bar -->
+    <div class="sticky-checkout" id="stickyCheckoutBar">
+      <div>
+        <small style="font-size:10.5px;color:var(--muted);display:block;font-weight:700">TOTAL PAYABLE</small>
+        <b id="stickyTotalPrice" style="font-size:17px;color:var(--accent)">৳0</b>
+      </div>
+      <button class="btn-primary" id="stickyBuyBtn" style="width:auto;padding:11px 22px" onclick="confirmBrandOrder()">🛒 Confirm & Buy</button>
     </div>
   </div>
 
@@ -1638,6 +1735,18 @@
           <b>14. Force Join Groups</b>
           <small>Unlimited required groups</small>
         </div>
+        <div class="adm-tile" style="grid-column:span 2;border-color:var(--accent);background:linear-gradient(135deg,var(--card),var(--accent-soft))" onclick="openAdminSection('admin_tools')">
+          <div class="row-between">
+            <div style="display:flex;align-items:center;gap:10px">
+              <div class="adm-tile-icon">🛠️</div>
+              <div>
+                <b>16. Admin Private Tools Hub</b>
+                <small style="display:block">Temp Mail • FB Live Checker • IG Check • Fake Name & Address</small>
+              </div>
+            </div>
+            <span>➔</span>
+          </div>
+        </div>
         <div class="adm-tile" style="grid-column:span 2" onclick="openAdminSection('ai_settings')">
           <div class="row-between">
             <div style="display:flex;align-items:center;gap:10px">
@@ -1767,6 +1876,19 @@
       <div class="row-between">
         <button class="btn-outline" style="flex:1" onclick="closeModal('forceJoinModal')">Cancel</button>
         <button class="btn-primary" style="flex:2" onclick="closeModal('forceJoinModal');confirmBrandOrder()">✅ Verify & Continue</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Order Success Celebration Modal -->
+  <div class="modal center" id="orderSuccessModal" onclick="if(event.target===this)closeModal('orderSuccessModal')">
+    <div class="sheet" style="text-align:center">
+      <div style="font-size:48px;margin-bottom:6px">🎉</div>
+      <h3 style="margin:0 0 6px;color:var(--green)">Order Confirmed!</h3>
+      <p id="orderSuccessMsg" style="font-size:13px;color:var(--muted);line-height:1.5;margin-bottom:14px"></p>
+      <div class="row-between">
+        <button class="btn-outline" style="flex:1" onclick="closeModal('orderSuccessModal');switchPage('home')">🛍️ Shop More</button>
+        <button class="btn-primary" style="flex:1" onclick="closeModal('orderSuccessModal');switchPage('profile')">📦 View Orders</button>
       </div>
     </div>
   </div>
@@ -2454,6 +2576,40 @@
       const btn = document.getElementById("bdConfirmBtn");
       btn.disabled = !canOrder;
       btn.innerText = canOrder ? `🛒 Confirm & Buy (${fmtPrice(total)})` : "Out of Stock";
+
+      const stPrice = document.getElementById("stickyTotalPrice");
+      const stBtn = document.getElementById("stickyBuyBtn");
+      if (stPrice) stPrice.innerText = fmtPrice(total);
+      if (stBtn) {
+        stBtn.disabled = !canOrder;
+        stBtn.innerText = canOrder ? "🛒 Confirm & Buy" : "Out of Stock";
+      }
+
+      const topUpWrap = document.getElementById("bdQuickTopUpWrap");
+      const topUpBtn = document.getElementById("bdQuickTopUpBtn");
+      if (topUpWrap && topUpBtn) {
+        if (bal < total && canOrder) {
+          const need = Math.max(Number(APP.settings.min_deposit_manual || 20), Math.ceil(total - bal));
+          APP._quickTopUpNeed = need;
+          topUpBtn.innerText = `⚡ Quick Top-Up ৳${need} Now`;
+          topUpWrap.classList.remove("hidden");
+        } else {
+          topUpWrap.classList.add("hidden");
+        }
+      }
+    }
+
+    function quickTopUpFromBrand() {
+      haptic("medium");
+      const need = APP._quickTopUpNeed || 20;
+      setCalcAmt(need);
+      switchPage("deposit");
+    }
+
+    function haptic(style = "light") {
+      try {
+        if (tg && tg.HapticFeedback) tg.HapticFeedback.impactOccurred(style);
+      } catch (e) {}
     }
 
     async function applyBrandCoupon() {
@@ -2485,9 +2641,10 @@
       const res = await api("/api/order", { product_id: plan.id, quantity: qty, coupon: APP.appliedCoupon });
       btn.disabled = false;
       if (res.ok) {
-        showToast(res.message || "✅ Order Completed!");
+        haptic("heavy");
+        document.getElementById("orderSuccessMsg").innerText = res.message || "✅ Your order has been delivered to your Telegram inbox!";
+        openModal("orderSuccessModal");
         await boot();
-        switchPage("profile");
       } else if (res.force_join_required && res.missing_channels) {
         recalcBrandOrder();
         const wrap = document.getElementById("forceJoinBtnsWrap");
@@ -3287,6 +3444,69 @@
                 <button class="btn-outline" style="color:var(--red)" onclick="admDeletePromoCode('${cp.code}')">🗑️ Delete</button>
               </div>
             `).join("") : `<div style="color:var(--muted);text-align:center;padding:10px">No active promo codes.</div>`}
+          </div>
+        `;
+      }
+
+      // 16. Admin-Only Private Tools Hub (Temp Mail, FB Live, IG Check, Fake Name/Addr)
+      else if (sec === "admin_tools") {
+        badge.innerText = "🛠️ ADMIN TOOLS (PRIVATE)";
+        box.innerHTML = `
+          <div class="adm-tool-tabs">
+            <button class="adm-tool-tab active" id="atab-tempmail" onclick="switchAdminToolTab('tempmail')">📧 Temp Mail</button>
+            <button class="adm-tool-tab" id="atab-fblive" onclick="switchAdminToolTab('fblive')">📘 FB Live</button>
+            <button class="adm-tool-tab" id="atab-igcheck" onclick="switchAdminToolTab('igcheck')">📸 IG Check</button>
+            <button class="adm-tool-tab" id="atab-fakegen" onclick="switchAdminToolTab('fakegen')">🎭 Fake ID</button>
+          </div>
+
+          <div id="atool-tempmail" class="card">
+            <h4 style="margin:0 0 6px">📧 Admin Temp Mail (Instant Inbox)</h4>
+            <p style="font-size:11.5px;color:var(--muted);margin:0 0 10px">Generate disposable email & read OTP codes directly here.</p>
+            <button class="btn-primary" id="tmGenBtn" onclick="admTempMailCreate()">✨ Generate New Temp Mail</button>
+            <div id="tmAddrBox" class="hidden" style="margin-top:10px">
+              <div class="copy-box">
+                <b id="tmCurAddr" style="font-size:13px"></b>
+                <button class="btn-outline" onclick="copyText(document.getElementById('tmCurAddr').innerText)">📋 Copy</button>
+              </div>
+              <button class="btn-outline" style="width:100%;margin-top:6px" onclick="admTempMailRefresh()">🔄 Check / Refresh Inbox</button>
+            </div>
+            <div id="tmInboxList" style="margin-top:10px"></div>
+          </div>
+
+          <div id="atool-fblive" class="card hidden">
+            <h4 style="margin:0 0 6px">📘 Facebook UID Live Checker</h4>
+            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">Paste 1 UID or up to 50 UIDs (1 per line, supports UID|pass):</p>
+            <textarea id="fbUidInput" rows="5" placeholder="4\n100001234567890|mypassword"></textarea>
+            <button class="btn-primary" id="fbCheckBtn" onclick="admRunFbLive()">🔍 Check Live / Dead</button>
+            <div id="fbLiveResult" style="margin-top:12px"></div>
+          </div>
+
+          <div id="atool-igcheck" class="card hidden">
+            <h4 style="margin:0 0 6px">📸 Instagram Username Checker</h4>
+            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">Paste 1 username or batch (up to 100, 1 per line):</p>
+            <textarea id="igUserInput" rows="4" placeholder="instagram\ncristiano"></textarea>
+            <button class="btn-primary" id="igCheckBtn" onclick="admRunIgCheck()">🔍 Check Instagram</button>
+            <div id="igCheckResult" style="margin-top:12px"></div>
+          </div>
+
+          <div id="atool-fakegen" class="card hidden">
+            <h4 style="margin:0 0 6px">🎭 Fake Name & Address Generator</h4>
+            <div class="row-between">
+              <select id="fgCountry" class="input" style="flex:1">
+                <option value="US">🇺🇸 United States</option>
+                <option value="UK">🇬🇧 United Kingdom</option>
+                <option value="BD">🇧🇩 Bangladesh</option>
+                <option value="CA">🇨🇦 Canada</option>
+              </select>
+              <select id="fgCount" class="input" style="width:95px">
+                <option value="1">1x</option>
+                <option value="3">3x</option>
+                <option value="5">5x</option>
+                <option value="10">10x</option>
+              </select>
+            </div>
+            <button class="btn-primary" onclick="admRunFakeGen()">🎲 Generate Identity</button>
+            <div id="fgResult" style="margin-top:12px"></div>
           </div>
         `;
       }
@@ -4133,6 +4353,7 @@
     }
 
     function copyText(txt) {
+      haptic("light");
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(txt).then(() => showToast("📋 Copied to clipboard!")).catch(() => fallbackCopy(txt));
       } else {
@@ -4150,6 +4371,162 @@
     }
 
     boot();
+
+    // ADMIN PRIVATE TOOLS HUB HANDLERS
+    let _ADM_TM_TOKEN = "";
+    function switchAdminToolTab(t) {
+      haptic("light");
+      ["tempmail", "fblive", "igcheck", "fakegen"].forEach(k => {
+        const panel = document.getElementById("atool-" + k);
+        const tab = document.getElementById("atab-" + k);
+        if (panel) panel.classList.toggle("hidden", k !== t);
+        if (tab) tab.classList.toggle("active", k === t);
+      });
+    }
+
+    async function admTempMailCreate() {
+      const btn = document.getElementById("tmGenBtn");
+      btn.disabled = true; btn.innerText = "⏳ Generating...";
+      const r = await api("/api/admin/tools/temp_mail", { action: "create" });
+      btn.disabled = false; btn.innerText = "✨ Generate New Temp Mail";
+      if (r.ok && r.address) {
+        _ADM_TM_TOKEN = r.token;
+        document.getElementById("tmCurAddr").innerText = r.address;
+        document.getElementById("tmAddrBox").classList.remove("hidden");
+        document.getElementById("tmInboxList").innerHTML = `<div style="font-size:12px;color:var(--muted);text-align:center;padding:10px">📬 Inbox ready! Click Refresh after sending an email.</div>`;
+        copyText(r.address);
+      } else {
+        showToast("❌ " + (r.error || "Failed to generate email"));
+      }
+    }
+
+    async function admTempMailRefresh() {
+      if (!_ADM_TM_TOKEN) return showToast("⚠️ Generate a Temp Mail first");
+      const box = document.getElementById("tmInboxList");
+      box.innerHTML = `<div style="text-align:center;font-size:12px;color:var(--muted)">⏳ Checking inbox...</div>`;
+      const r = await api("/api/admin/tools/temp_mail", { action: "messages", token: _ADM_TM_TOKEN });
+      if (!r.ok) {
+        box.innerHTML = `<div style="color:var(--red);font-size:12px">❌ ${escHtml(r.error || "Failed")}</div>`;
+        return;
+      }
+      if (!r.messages || !r.messages.length) {
+        box.innerHTML = `<div style="text-align:center;font-size:12px;color:var(--muted);padding:10px">📭 Inbox is empty right now.</div>`;
+        return;
+      }
+      box.innerHTML = r.messages.map(m => `
+        <div class="inbox-msg-card">
+          <div class="row-between">
+            <b style="font-size:12.5px">${escHtml(m.subject)}</b>
+            ${m.code ? `<span class="pill-live" onclick="copyText('${escHtml(m.code)}')" style="cursor:pointer">📋 ${escHtml(m.code)}</span>` : ""}
+          </div>
+          <div style="font-size:11px;color:var(--muted);margin:3px 0">${escHtml(m.from)} • ${escHtml(m.createdAt)}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:6px">${escHtml(m.intro)}</div>
+          <button class="btn-outline" style="padding:5px 10px;font-size:11px" onclick="admTempMailRead('${escHtml(m.id)}')">Read Full ↗</button>
+        </div>
+      `).join("");
+    }
+
+    async function admTempMailRead(mid) {
+      const r = await api("/api/admin/tools/temp_mail", { action: "read", token: _ADM_TM_TOKEN, id: mid });
+      if (!r.ok) return showToast("❌ Could not read email");
+      document.getElementById("inboxMsgTitle").innerText = r.subject || "Temp Mail Message";
+      document.getElementById("inboxMsgBody").innerHTML = `
+        <div class="card" style="box-shadow:none;margin:0">
+          ${r.code ? `<div style="margin-bottom:10px;display:flex;align-items:center;gap:8px">${renderOtpDigitsHtml(r.code)}<button class="btn-outline" onclick="copyText('${escHtml(r.code)}')">📋 Copy</button></div>` : ""}
+          <div style="font-size:13px;line-height:1.55;white-space:pre-wrap;word-break:break-word">${escHtml(r.text || "Empty body")}</div>
+        </div>
+      `;
+      openModal("inboxMsgModal");
+    }
+
+    async function admRunFbLive() {
+      const uids = document.getElementById("fbUidInput").value.trim();
+      if (!uids) return showToast("⚠️ Enter at least 1 UID");
+      const btn = document.getElementById("fbCheckBtn");
+      const box = document.getElementById("fbLiveResult");
+      btn.disabled = true; btn.innerText = "⏳ Checking...";
+      box.innerHTML = `<div style="text-align:center;font-size:12px;color:var(--muted)">⏳ Checking Facebook UIDs...</div>`;
+      const r = await api("/api/admin/tools/fb_live", { uids });
+      btn.disabled = false; btn.innerText = "🔍 Check Live / Dead";
+      if (!r.ok) {
+        box.innerHTML = `<div style="color:var(--red);font-size:12.5px">❌ ${escHtml(r.error || "Check failed")}</div>`;
+        return;
+      }
+      const results = r.results || [];
+      const liveUids = results.filter(x => x.status === "live").map(x => x.uid);
+      box.innerHTML = `
+        <div class="row-between" style="margin-bottom:8px">
+          <div><span class="pill-live">🟢 Live: ${r.live ?? liveUids.length}</span> <span class="pill-dead">🔴 Dead: ${r.dead ?? (results.length - liveUids.length)}</span></div>
+          ${liveUids.length ? `<button class="btn-outline" style="padding:5px 10px;font-size:11px" onclick="copyText('${liveUids.join("\n")}')">📋 Copy Live</button>` : ""}
+        </div>
+        ${results.map(x => `
+          <div class="row-between" style="padding:7px 0;border-bottom:1px solid var(--border);font-size:12px">
+            <code>${escHtml(x.uid)}</code>
+            <span class="${x.status === 'live' ? 'pill-live' : (x.status === 'dead' ? 'pill-dead' : 'pill-warn')}">${escHtml((x.status || '').toUpperCase())}</span>
+          </div>
+        `).join("")}
+      `;
+    }
+
+    async function admRunIgCheck() {
+      const usernames = document.getElementById("igUserInput").value.trim();
+      if (!usernames) return showToast("⚠️ Enter at least 1 username");
+      const btn = document.getElementById("igCheckBtn");
+      const box = document.getElementById("igCheckResult");
+      btn.disabled = true; btn.innerText = "⏳ Checking...";
+      box.innerHTML = `<div style="text-align:center;font-size:12px;color:var(--muted)">⏳ Checking Instagram...</div>`;
+      let r = await api("/api/admin/tools/ig_check", { usernames });
+      if (r.ok && r.job_id) {
+        for (let i = 0; i < 12; i++) {
+          await new Promise(res => setTimeout(res, 1500));
+          const poll = await api("/api/admin/tools/ig_check", { job_id: r.job_id });
+          if (poll.results || poll.status === "done" || poll.status === "completed") { r = poll; break; }
+        }
+      }
+      btn.disabled = false; btn.innerText = "🔍 Check Instagram";
+      if (!r.ok && !r.results) {
+        box.innerHTML = `<div style="color:var(--red);font-size:12.5px">❌ ${escHtml(r.error || "IG Check failed")}</div>`;
+        return;
+      }
+      const results = r.results || [];
+      box.innerHTML = results.map(x => `
+        <div class="inbox-msg-card">
+          <div class="row-between">
+            <b>@${escHtml(x.username || "")}</b>
+            <span class="${x.status === 'found' ? 'pill-live' : (x.status === 'not_found' ? 'pill-dead' : 'pill-warn')}">${escHtml((x.status || '').toUpperCase())}</span>
+          </div>
+          ${x.name ? `<div style="font-size:12px;margin-top:4px"><b>${escHtml(x.name)}</b></div>` : ""}
+          ${x.bio ? `<div style="font-size:11px;color:var(--muted);margin-top:2px">${escHtml(x.bio)}</div>` : ""}
+          ${x.url ? `<div style="margin-top:5px"><a href="${escHtml(x.url)}" target="_blank" style="font-size:11px;color:var(--accent)">Open Profile ↗</a></div>` : ""}
+        </div>
+      `).join("") || `<div style="font-size:12px;color:var(--muted)">No results returned.</div>`;
+    }
+
+    async function admRunFakeGen() {
+      const country = document.getElementById("fgCountry").value;
+      const count = document.getElementById("fgCount").value;
+      const box = document.getElementById("fgResult");
+      const r = await api("/api/admin/tools/fake_gen", { country, count });
+      if (!r.ok || !r.profiles) return showToast("❌ Failed to generate");
+      box.innerHTML = r.profiles.map((p, idx) => {
+        const fullTxt = `${p.full_name} | ${p.street}, ${p.city}, ${p.state} ${p.zip}, ${p.country} | ${p.phone} | ${p.username}:${p.password}`;
+        return `
+          <div class="inbox-msg-card">
+            <div class="row-between" style="margin-bottom:6px">
+              <b>#${idx + 1} ${escHtml(p.full_name)} (${escHtml(p.gender)})</b>
+              <button class="btn-outline" style="padding:4px 9px;font-size:11px" onclick="copyText('${escHtml(fullTxt)}')">📋 Copy All</button>
+            </div>
+            <div style="font-size:12px;line-height:1.6">
+              <div><b>Street:</b> <code onclick="copyText('${escHtml(p.street)}')">${escHtml(p.street)}</code></div>
+              <div><b>City/State/Zip:</b> <code onclick="copyText('${escHtml(p.city + ', ' + p.state + ' ' + p.zip)}')">${escHtml(p.city)}, ${escHtml(p.state)} ${escHtml(p.zip)}</code></div>
+              <div><b>Phone:</b> <code onclick="copyText('${escHtml(p.phone)}')">${escHtml(p.phone)}</code></div>
+              <div><b>DOB:</b> <code>${escHtml(p.dob)}</code></div>
+              <div><b>User / Pass:</b> <code onclick="copyText('${escHtml(p.username)}')">${escHtml(p.username)}</code> / <code onclick="copyText('${escHtml(p.password)}')">${escHtml(p.password)}</code></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
   </script>
 </body>
 </html>
