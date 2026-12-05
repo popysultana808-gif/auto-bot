@@ -2261,7 +2261,8 @@
           signal: ctrl.signal
         };
         if (body) opts.body = JSON.stringify(body);
-        const res = await fetch(path, opts);
+        const fetchUrl = !body ? (path + (path.includes("?") ? "&" : "?") + "_t=" + Date.now()) : path;
+        const res = await fetch(fetchUrl, opts);
         clearTimeout(timer);
         return await res.json();
       } catch (e) {
@@ -2393,6 +2394,10 @@
             APP.user.total_spent = balRes.total_spent;
             APP.user.cancelled_orders = balRes.cancelled_orders;
             if (balRes.vip) APP.user.vip = balRes.vip;
+            if (balRes.theme_config !== undefined) {
+              APP.studio.theme_config = balRes.theme_config || {};
+              applyCustomThemeFromStudio();
+            }
             syncUserHeaderAndProfile();
             if (APP.activeBrandGroup) recalcBrandOrder();
             if (balRes.unread_notifs > 0) document.getElementById("notifDot").style.display = "block";
@@ -5377,8 +5382,16 @@
     async function saveStudioTheme(tc) {
       APP.studio.theme_config = tc;
       applyCustomThemeFromStudio();
+      if (tc && tc.mode) {
+        try { localStorage.setItem("cn_theme", tc.mode); } catch (e) {}
+      }
       const r = await api("/api/admin/store_studio", { action: "save_theme", theme_config: tc });
-      if (r.ok) showToast("🎨 Theme updated for all users!");
+      if (r && r.ok) {
+        if (r.studio) APP.studio = Object.assign({}, APP.studio, r.studio);
+        showToast("🎨 Theme saved for all users!");
+      } else {
+        showToast("❌ Save failed: " + ((r && r.error) || "Update bot.py on GitHub/Render!"));
+      }
     }
 
     function applyCustomThemeFromStudio() {
