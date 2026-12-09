@@ -543,7 +543,8 @@ TRANSACTION_CHANNEL_ID = os.getenv("TRANSACTION_CHANNEL_ID", "@Yourcybernestmart
 TRANSACTION_CHANNEL_LINK = os.getenv("TRANSACTION_CHANNEL_LINK", "https://t.me/Yourcybernestmart")
 
 WEBAPP_FILE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp.html")
-DEFAULT_WEBAPP_URL = os.getenv("WEBAPP_URL", "https://auto-bot-y054.onrender.com/app")
+_RENDER_EXT = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+DEFAULT_WEBAPP_URL = os.getenv("WEBAPP_URL", (_RENDER_EXT + "/app") if _RENDER_EXT else "https://auto-bot-y054.onrender.com/app")
 
 _AUTO_SALES_ACTIVE = True
 _RECENTLY_WELCOMED = set()
@@ -570,7 +571,10 @@ def get_transaction_channel_link() -> str:
     return str(get_setting("transaction_channel_link", TRANSACTION_CHANNEL_LINK)).strip()
 
 def get_webapp_url() -> str:
-    u = str(get_setting("webapp_url", DEFAULT_WEBAPP_URL)).strip() or DEFAULT_WEBAPP_URL
+    env_u = os.getenv("WEBAPP_URL", "").strip()
+    if not env_u and _RENDER_EXT:
+        env_u = _RENDER_EXT + "/app"
+    u = str(get_setting("webapp_url", "")).strip() or env_u or DEFAULT_WEBAPP_URL
     if u.startswith("http") and urllib.parse.urlparse(u).path in ("", "/"):
         u = u.rstrip("/") + "/app"
     return u
@@ -4164,9 +4168,17 @@ def generate_pdf_receipt(
     shop_name = get_setting("shop_name", "CyberNest Market")
     shop_tagline = get_setting("shop_tagline", "Digital Products & Services")
 
+    logo_img = ""
     try:
-        logo_stream = io.BytesIO(base64.b64decode(CYBERNEST_LOGO_BASE64))
-        logo_img = RLImage(logo_stream, width=54, height=54)
+        _raw_logo = get_bot_logo_bytes() if "get_bot_logo_bytes" in globals() else b""
+        if not _raw_logo and CYBERNEST_LOGO_BASE64:
+            _raw_logo = base64.b64decode(CYBERNEST_LOGO_BASE64)
+        if _raw_logo:
+            _pil_im = PILImage.open(io.BytesIO(_raw_logo)).convert("RGBA")
+            _clean_bio = io.BytesIO()
+            _pil_im.save(_clean_bio, format="PNG")
+            _clean_bio.seek(0)
+            logo_img = RLImage(_clean_bio, width=54, height=54)
     except Exception:
         logo_img = ""
 
@@ -9331,6 +9343,14 @@ async def post_init(application):
     global _GLOBAL_BOT_APP, _GLOBAL_EVENT_LOOP, _PERIODIC_TX_TASK
     _GLOBAL_BOT_APP = application
     _GLOBAL_EVENT_LOOP = asyncio.get_running_loop()
+    try:
+        mb = await application.bot.get_chat_menu_button()
+        if mb and getattr(mb, "web_app", None) and getattr(mb.web_app, "url", ""):
+            set_setting("webapp_url", mb.web_app.url.strip())
+        elif _RENDER_EXT:
+            set_setting("webapp_url", _RENDER_EXT + "/app")
+    except Exception:
+        pass
     logger.info("CyberNest Bot post_init completed successfully.")
     _PERIODIC_TX_TASK = asyncio.create_task(send_periodic_channel_transactions(application))
 
