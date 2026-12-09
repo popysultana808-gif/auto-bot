@@ -570,7 +570,10 @@ def get_transaction_channel_link() -> str:
     return str(get_setting("transaction_channel_link", TRANSACTION_CHANNEL_LINK)).strip()
 
 def get_webapp_url() -> str:
-    return str(get_setting("webapp_url", DEFAULT_WEBAPP_URL)).strip() or DEFAULT_WEBAPP_URL
+    u = str(get_setting("webapp_url", DEFAULT_WEBAPP_URL)).strip() or DEFAULT_WEBAPP_URL
+    if u.startswith("http") and urllib.parse.urlparse(u).path in ("", "/"):
+        u = u.rstrip("/") + "/app"
+    return u
 
 DB_FILE = "store_database.db"
 _GLOBAL_BOT_APP = None
@@ -1605,7 +1608,7 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 
-        if path in ("/app", "/app/", "/webapp.html"):
+        if path in ("/", "/app", "/app/", "/webapp.html"):
             content = load_webapp_html_bytes()
             self.send_response(200)
             self.send_header("Content-type", "text/html; charset=utf-8")
@@ -2704,8 +2707,19 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                     elif act == "save_flash_sale":
                         set_setting("flash_sale_json", json.dumps(body.get("flash_sale", {}), ensure_ascii=False))
                     elif act == "save_badges":
-                        set_setting("badge_fast_text", str(body.get("badge_fast", "⚡ Instant / Fast Delivery")).strip())
-                        set_setting("badge_verified_text", str(body.get("badge_verified", "✅ 100% Verified")).strip())
+                        pid_b = str(body.get("product_id", "")).strip()
+                        bf = str(body.get("badge_fast", "⚡ Instant / Fast Delivery")).strip()
+                        bv = str(body.get("badge_verified", "✅ 100% Verified")).strip()
+                        if pid_b and pid_b != "0":
+                            try:
+                                bmap = json.loads(get_setting("prod_badges_map_json", "{}"))
+                            except Exception:
+                                bmap = {}
+                            bmap[pid_b] = {"fast": bf, "verified": bv}
+                            set_setting("prod_badges_map_json", json.dumps(bmap, ensure_ascii=False))
+                        else:
+                            set_setting("badge_fast_text", bf)
+                            set_setting("badge_verified_text", bv)
                     elif act == "save_prod_details":
                         pid_s = str(body.get("product_id", ""))
                         lines = body.get("details", [])
@@ -2869,23 +2883,26 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
 
                     order_dict = dict(o)
                     if send_pdf and _GLOBAL_EVENT_LOOP and _GLOBAL_BOT_APP:
-                        bot_uname = _GLOBAL_BOT_APP.bot.username or "bot"
-                        pdf_bio = generate_pdf_receipt(
-                            receipt_no=o["receipt_no"], date_str=o["order_date"], day_name=o["day_of_week"] or "N/A",
-                            customer_name=o["customer_name"] or "Customer", telegram_id=o["user_id"], username=o["customer_username"] or "",
-                            item_desc=o["product_name"], category_name=o["category_name"] or "DIGITAL",
-                            qty=o["quantity"], unit_price=o["unit_price"] or o["total_bdt"], total_bdt=o["total_bdt"],
-                            bot_username=bot_uname,
-                        )
-                        asyncio.run_coroutine_threadsafe(
-                            _GLOBAL_BOT_APP.bot.send_document(
-                                chat_id=uid,
-                                document=InputFile(pdf_bio, filename=f"Receipt_{o['receipt_no']}.pdf"),
-                                caption=f"🧾 <b>Verified Receipt PDF:</b> <code>{o['receipt_no']}</code>",
-                                parse_mode=ParseMode.HTML,
-                            ),
-                            _GLOBAL_EVENT_LOOP,
-                        )
+                        async def _send_rcp_pdf_bg():
+                            try:
+                                bot_uname = _GLOBAL_BOT_APP.bot.username or "bot"
+                                pdf_bio = await asyncio.to_thread(
+                                    generate_pdf_receipt,
+                                    o["receipt_no"], o["order_date"] or "", o["day_of_week"] or "N/A",
+                                    o["customer_name"] or "Customer", o["user_id"], o["customer_username"] or "",
+                                    o["product_name"], o["category_name"] or "DIGITAL",
+                                    o["quantity"], o["unit_price"] or o["total_bdt"], o["total_bdt"],
+                                    bot_uname,
+                                )
+                                await _GLOBAL_BOT_APP.bot.send_document(
+                                    chat_id=uid,
+                                    document=InputFile(pdf_bio, filename=f"Receipt_{o['receipt_no']}.pdf"),
+                                    caption=f"🧾 <b>Verified Receipt PDF:</b> <code>{o['receipt_no']}</code>",
+                                    parse_mode=ParseMode.HTML,
+                                )
+                            except Exception as e:
+                                logger.warning(f"check_receipt send_pdf error: {e}")
+                        asyncio.run_coroutine_threadsafe(_send_rcp_pdf_bg(), _GLOBAL_EVENT_LOOP)
                     return self._send_json({"ok": True, "authentic": True, "order": order_dict})
 
                 if path == "/api/admin/banners":
@@ -2902,6 +2919,11 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                             INSERT INTO ad_banners (title, subtitle, badge_text, image_url, target_sub_id, target_cat_id, bg_gradient, is_active, position)
                             VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0)
                         """, (title, subtitle, badge_text, image_url, target_sub_id, target_cat_id, bg_gradient))
+                        conn.commit()
+                    elif action == "update_image":
+                        bid = int(body.get("banner_id", 0))
+                        image_url = str(body.get("image_url", "")).strip()
+                        c.execute("UPDATE ad_banners SET image_url = ? WHERE id = ?", (image_url, bid))
                         conn.commit()
                     elif action == "delete":
                         bid = int(body.get("banner_id", 0))
@@ -5172,6 +5194,14 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         await render_purchase_summary(query, prod_id, quantity=qty, edit=True)
         return
 
+    if data.startswith("calc_coupon_"):
+        parts = data.split("_")
+        prod_id = int(parts[2])
+        qty = int(parts[3]) if len(parts) > 3 else 1
+        set_user_state(user_id, "WAITING_BOT_COUPON", {"prod_id": prod_id, "qty": qty})
+        await query.message.reply_text("🎟️ <b>Apply Coupon Code:</b>\nআপনার কুপন কোডটি লিখে পাঠান (বাতিল করতে <code>cancel</code> লিখুন):", parse_mode=ParseMode.HTML)
+        return
+
     if data.startswith("calc_custom_"):
         prod_id = int(data.split("_")[2])
         set_user_state(user_id, "WAITING_CALC_CUSTOM_QTY", {"prod_id": prod_id})
@@ -5593,6 +5623,8 @@ async def post_transaction_to_channel(bot, receipt_no: str, customer_name: str, 
         logger.error(f"Channel transaction post error (chat_id={ch_id}): {e}")
         return False, str(e)
 
+_BOT_COUPONS = {}
+
 async def render_purchase_summary(query_or_message, prod_id: int, quantity: int = 1, edit: bool = True):
     conn = get_db()
     c = conn.cursor()
@@ -5609,8 +5641,12 @@ async def render_purchase_summary(query_or_message, prod_id: int, quantity: int 
     if not p:
         return
 
-    rate = p["price_bdt"]
-    total = rate * quantity
+    _uid_ps = query_or_message.from_user.id if hasattr(query_or_message, "from_user") and query_or_message.from_user else 0
+    rate = get_effective_unit_price(dict(p))
+    bulk_t, _, _ = calc_bulk_discount(rate, quantity)
+    _cpn = _BOT_COUPONS.get((_uid_ps, prod_id))
+    _disc_pct = float(_cpn["pct"]) if _cpn else 0.0
+    total = bulk_t * (1.0 - _disc_pct / 100.0)
     full_name = f"{p['sub_name']} — {p['name']}"
 
     cat_low = p["cat_name"].lower()
@@ -5632,6 +5668,7 @@ async def render_purchase_summary(query_or_message, prod_id: int, quantity: int 
         f"✅ <b>Quantity:</b> {quantity}\n"
         f"💲 <b>Rate:</b> {format_price(rate)} BDT\n"
         f"🛒 <b>Total Price:</b> {format_price(total)} BDT"
+        + (f"\n🎟️ <b>Coupon Applied:</b> <code>{_cpn['code']}</code> (-{_disc_pct:.0f}%)" if _cpn else "")
     )
     text = render_custom_bot_message(
         "purchase_summary",
@@ -5651,7 +5688,8 @@ async def render_purchase_summary(query_or_message, prod_id: int, quantity: int 
             InlineKeyboardButton("➕", callback_data=f"calc_add_{p['id']}_{quantity}"),
         ],
         [
-            InlineKeyboardButton("✏️ Enter quantity", callback_data=f"calc_custom_{p['id']}")
+            InlineKeyboardButton("✏️ Enter quantity", callback_data=f"calc_custom_{p['id']}"),
+            InlineKeyboardButton("🎟️ Apply Coupon", callback_data=f"calc_coupon_{p['id']}_{quantity}"),
         ],
         [
             InlineKeyboardButton("Back", callback_data=f"usr_sub_{p['subcategory_id']}"),
@@ -5729,8 +5767,11 @@ async def process_order(query, prod_id: int, quantity: int, file_format: str = "
             return
 
         eff_unit = get_effective_unit_price(dict(prod))
-        total_bdt, _, _ = calc_bulk_discount(eff_unit, quantity)
-        total_usdt = (eff_unit / 125.0) * quantity
+        bulk_bdt, _, _ = calc_bulk_discount(eff_unit, quantity)
+        _bot_cpn = _BOT_COUPONS.pop((user_id, prod_id), None)
+        _bot_disc = float(_bot_cpn["pct"]) if _bot_cpn else 0.0
+        total_bdt = bulk_bdt * (1.0 - _bot_disc / 100.0)
+        total_usdt = (total_bdt / 125.0)
 
         if user_balance < total_bdt:
             conn.close()
@@ -6007,6 +6048,9 @@ def get_studio_config() -> Dict[str, Any]:
         "bulk_discounts": _j("bulk_discounts_json", []),
         "top_selling": _j("top_selling_config_json", {"enabled": True, "pinned_ids": []}),
         "flash_sale": _j("flash_sale_json", {"enabled": False, "title": "⚡ Flash Sale Live!", "badge": "🔥 LIMITED OFFER", "discount_pct": 10, "end_ts": 0}),
+        "badge_fast": get_setting("badge_fast_text", "⚡ Instant / Fast Delivery"),
+        "badge_verified": get_setting("badge_verified_text", "✅ 100% Verified"),
+        "prod_badges_map": _j("prod_badges_map_json", {}),
         "theme_config": _j("theme_config_json", {}),
         "prod_details_map": _j("prod_details_map_json", {}),
     }
@@ -6392,9 +6436,23 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
     if data.startswith("adm_setwar_"):
         set_user_state(user_id, "ADMIN_WAITING_WARRANTY", {"prod_id": int(data.split("_")[2])})
         await query.message.reply_text("🛡️ ওয়ারেন্টি সময় লিখুন (যেমন: <code>1m</code>, <code>7h 10m</code>, <code>1d</code>, <code>30d</code>, অথবা অফ করতে <code>0</code>):", parse_mode=ParseMode.HTML); return
+    if data.startswith("adm_setdisc_step1_"):
+        pid = int(data.split("_")[3])
+        set_user_state(user_id, "ADMIN_WAITING_DISCOUNT_PCT", {"prod_id": pid})
+        await query.message.reply_text("🔥 <b>ধাপ ১/২:</b> কত পার্সেন্ট (%) ডিসকাউন্ট দিতে চান তা লিখুন (যেমন: <code>30</code>):", parse_mode=ParseMode.HTML); return
+    if data.startswith("adm_deldisc_"):
+        pid = int(data.split("_")[2])
+        conn = get_db(); conn.cursor().execute("UPDATE products SET discount_pct = 0, discount_end_ts = 0 WHERE id = ?", (pid,)); conn.commit(); conn.close()
+        await query.answer("🗑️ ডিসকাউন্ট রিমুভ করা হয়েছে!", show_alert=True)
+        await handle_admin_callbacks(query, f"adm_btn_step4_edit_{pid}", context); return
     if data.startswith("adm_setdisc_"):
-        set_user_state(user_id, "ADMIN_WAITING_DISCOUNT", {"prod_id": int(data.split("_")[2])})
-        await query.message.reply_text("🔥 ডিসকাউন্ট % ও ঘণ্টা লিখুন (যেমন: <code>30 120</code> বা বন্ধ করতে <code>0</code>):", parse_mode=ParseMode.HTML); return
+        pid = int(data.split("_")[2])
+        kb = colorize_markup(InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔥 নতুন ডিসকাউন্ট সেট করুন (%)", callback_data=f"adm_setdisc_step1_{pid}")],
+            [InlineKeyboardButton("🗑️ ডিসকাউন্ট রিমুভ / বন্ধ করুন", callback_data=f"adm_deldisc_{pid}")],
+            [InlineKeyboardButton("< Back", callback_data=f"adm_btn_step4_edit_{pid}")],
+        ]))
+        await query.edit_message_text("🔥 <b>ডিসকাউন্ট ম্যানেজার</b>\nনিচের অপশন থেকে বেছে নিন:", parse_mode=ParseMode.HTML, reply_markup=kb); return
 
     if data.startswith("adm_wclaims_"):
         conn = get_db(); c = conn.cursor(); c.execute("SELECT wc.*, u.name as uname FROM warranty_claims wc LEFT JOIN users u ON wc.user_id = u.user_id ORDER BY wc.id DESC LIMIT 10"); claims = c.fetchall(); conn.close()
@@ -7212,11 +7270,27 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         photo_status = "🖼️ নিজস্ব ছবি সেট করা আছে" if p["image_file_id"] else "⚪ কোনো ছবি নেই"
         desc_txt = p["description"] if p["description"] else "ডিফল্ট বিবরণ চালু আছে"
 
+        _rcp_map = {"photo": "🖼️ Photo Receipt", "pdf": "📄 PDF Receipt", "number": "🔢 Receipt Number Only", "none": "🚫 No Receipt"}
+        _rmode_lbl = _rcp_map.get(resolve_product_receipt_mode(dict(p)), "📄 PDF Receipt")
+        _w_mins = int(p["warranty_minutes"] if "warranty_minutes" in p.keys() and p["warranty_minutes"] is not None else 0)
+        _war_lbl = f"🟢 চালু ({format_warranty_duration(_w_mins)})" if _w_mins > 0 else "🔴 বন্ধ"
+        _dpct = float(p["discount_pct"] if "discount_pct" in p.keys() and p["discount_pct"] is not None else 0)
+        _dend = int(p["discount_end_ts"] if "discount_end_ts" in p.keys() and p["discount_end_ts"] is not None else 0)
+        _now_ts = int(time.time())
+        if _dpct > 0 and (_dend == 0 or _dend > _now_ts):
+            _rem_h = max(1, (_dend - _now_ts) // 3600) if _dend > _now_ts else 0
+            _disc_lbl = f"🔥 {_dpct:.0f}% OFF" + (f" (বাকি ~{_rem_h}h)" if _rem_h else "")
+        else:
+            _disc_lbl = "⚪ কোনো ডিসকাউন্ট নেই"
+
         txt = (
             f"📦 <b>{p['sub_name']} — {p['name']}</b>\n"
             f"─────────────────────────────\n"
             f"⚡ <b>অবস্থা:</b> <b>{'Active 🟢' if is_act else 'Inactive 🔴'}</b>\n"
             f"💰 <b>বর্তমান দাম:</b> <b>{p['price_bdt']:.2f} BDT</b>\n"
+            f"🧾 <b>রিসিট মোড:</b> {_rmode_lbl}\n"
+            f"🛡️ <b>ওয়ারেন্টি:</b> {_war_lbl}\n"
+            f"🔥 <b>ডিসকাউন্ট:</b> {_disc_lbl}\n"
             f"📸 <b>ফটো স্ট্যাটাস:</b> {photo_status}\n"
             f"📝 <b>বিবরণ:</b> <i>{desc_txt}</i>"
         )
@@ -8262,13 +8336,28 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         mins = _parse_warranty_input(text); prod_id = int(sdata.get("prod_id", 0))
         conn = get_db(); conn.cursor().execute("UPDATE products SET warranty_minutes = ? WHERE id = ?", (mins, prod_id)); conn.commit(); conn.close()
         set_user_state(user.id, None); await update.message.reply_text(f"✅ ওয়ারেন্টি সেট হয়েছে: <b>{format_warranty_duration(mins)}</b>", parse_mode=ParseMode.HTML); return
-    if state == "ADMIN_WAITING_DISCOUNT":
+    if state == "ADMIN_WAITING_DISCOUNT_PCT":
         try:
-            parts = text.strip().split(); pct = max(0.0, min(95.0, float(parts[0]))); hrs = float(parts[1]) if len(parts) > 1 else 24.0
-            end_ts = (int(time.time()) + int(hrs * 3600)) if pct > 0 and hrs > 0 else 0
-            conn = get_db(); conn.cursor().execute("UPDATE products SET discount_pct = ?, discount_end_ts = ? WHERE id = ?", (pct, end_ts, int(sdata.get("prod_id", 0)))); conn.commit(); conn.close()
-            set_user_state(user.id, None); await update.message.reply_text(f"✅ ডিসকাউন্ট সেট হয়েছে: <b>{pct:.0f}% OFF</b>", parse_mode=ParseMode.HTML)
-        except Exception: await update.message.reply_text("❌ ফরম্যাট: <code>30 24</code>", parse_mode=ParseMode.HTML)
+            pct = max(0.0, min(95.0, float(text.strip().replace("%", ""))))
+            prod_id = int(sdata.get("prod_id", 0))
+            if pct <= 0:
+                conn = get_db(); conn.cursor().execute("UPDATE products SET discount_pct = 0, discount_end_ts = 0 WHERE id = ?", (prod_id,)); conn.commit(); conn.close()
+                set_user_state(user.id, None); await update.message.reply_text("🗑️ ডিসকাউন্ট বন্ধ করা হয়েছে।"); return
+            set_user_state(user.id, "ADMIN_WAITING_DISCOUNT_HOURS", {"prod_id": prod_id, "pct": pct})
+            await update.message.reply_text(f"⏱️ <b>ধাপ ২/২:</b> <b>{pct:.0f}%</b> ডিসকাউন্টটি কত <b>ঘণ্টা</b> চালু থাকবে তা লিখুন (যেমন: <code>24</code> বা <code>120</code>):", parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text("❌ সঠিক সংখ্যা লিখুন (যেমন: <code>30</code>):", parse_mode=ParseMode.HTML)
+        return
+    if state == "ADMIN_WAITING_DISCOUNT_HOURS":
+        try:
+            hrs = max(0.1, float(text.strip()))
+            prod_id = int(sdata.get("prod_id", 0)); pct = float(sdata.get("pct", 0))
+            end_ts = int(time.time()) + int(hrs * 3600)
+            conn = get_db(); conn.cursor().execute("UPDATE products SET discount_pct = ?, discount_end_ts = ? WHERE id = ?", (pct, end_ts, prod_id)); conn.commit(); conn.close()
+            set_user_state(user.id, None)
+            await update.message.reply_text(f"✅ ডিসকাউন্ট সেট হয়েছে: <b>{pct:.0f}% OFF</b> ({hrs:g} ঘণ্টার জন্য)", parse_mode=ParseMode.HTML)
+        except Exception:
+            await update.message.reply_text("❌ সঠিক ঘণ্টা লিখুন (যেমন: <code>24</code>):", parse_mode=ParseMode.HTML)
         return
     if state == "WAITING_WARRANTY_CLAIM":
         oid = int(sdata.get("order_id", 0))
@@ -8289,6 +8378,30 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             except Exception: pass
         conn.close(); set_user_state(user.id, None)
         await update.message.reply_text("✅ আপনার ওয়ারেন্টি ক্লেইম এডমিনের কাছে পাঠানো হয়েছে!"); return
+
+    if state == "WAITING_BOT_COUPON":
+        prod_id = int(sdata.get("prod_id", 0))
+        qty = int(sdata.get("qty", 1))
+        code = text.strip().upper()
+        if code == "CANCEL":
+            set_user_state(user.id, None)
+            await update.message.reply_text("❌ কুপন বাতিল করা হয়েছে।")
+            return
+        conn = get_db(); c = conn.cursor()
+        c.execute("SELECT discount_pct, COALESCE(product_id, 0) as product_id, COALESCE(product_name, 'All Products') as product_name FROM coupons WHERE code = ? AND is_active = 1", (code,))
+        crow = c.fetchone(); conn.close()
+        if not crow:
+            await update.message.reply_text("❌ অবৈধ বা মেয়াদোত্তীর্ণ কুপন কোড! আবার চেষ্টা করুন বা <code>cancel</code> লিখুন:", parse_mode=ParseMode.HTML)
+            return
+        c_pid = int(crow["product_id"] or 0)
+        if c_pid != 0 and c_pid != prod_id:
+            await update.message.reply_text(f"❌ এই কুপনটি শুধুমাত্র <b>{html.escape(crow['product_name'])}</b>-এর জন্য প্রযোজ্য!", parse_mode=ParseMode.HTML)
+            return
+        _BOT_COUPONS[(user.id, prod_id)] = {"code": code, "pct": float(crow["discount_pct"])}
+        set_user_state(user.id, None)
+        await update.message.reply_text(f"✅ কুপন <code>{code}</code> ({float(crow['discount_pct']):.0f}% OFF) এপ্লাই হয়েছে!", parse_mode=ParseMode.HTML)
+        await render_purchase_summary(update.message, prod_id, qty, edit=False)
+        return
 
     if state == "ADMIN_CONT_NAME_GEN":
         if text in ("❌ Cancel", "Cancel"):
@@ -8785,15 +8898,32 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         if not o:
             await update.message.reply_text("❌ রিসিট পাওয়া যায়নি।")
             return
-        bot_info = await context.bot.get_me()
-        pdf_bio = generate_pdf_receipt(
-            receipt_no=o["receipt_no"], date_str=o["order_date"], day_name=o["day_of_week"] or "N/A",
-            customer_name=o["uname"], telegram_id=o["user_id"], username=o["u_username"] or "",
-            item_desc=o["product_name"], category_name=o["category_name"] or "DIGITAL",
-            qty=o["quantity"], unit_price=o["unit_price"] or o["total_bdt"], total_bdt=o["total_bdt"],
-            bot_username=bot_info.username,
+        summary_txt = (
+            f"✅ <b>রিসিট সঠিক! (AUTHENTIC)</b>\n"
+            f"🧾 <b>Receipt:</b> <code>{o['receipt_no']}</code>\n"
+            f"👤 <b>কাস্টমার:</b> {html.escape(o['uname'] or 'Customer')} (ID: <code>{o['user_id']}</code>)\n"
+            f"📦 <b>প্রোডাক্ট:</b> {html.escape(o['product_name'] or '')} (x{o['quantity']})\n"
+            f"💰 <b>মোট:</b> {float(o['total_bdt'] or 0):.2f} BDT\n"
+            f"📅 <b>তারিখ:</b> {html.escape(str(o['order_date'] or ''))}"
         )
-        await update.message.reply_document(document=InputFile(pdf_bio, filename=f"Receipt_{o['receipt_no']}.pdf"), caption=f"🧾 <code>{o['receipt_no']}</code>", parse_mode=ParseMode.HTML)
+        try:
+            bot_info = await context.bot.get_me()
+            pdf_bio = await asyncio.to_thread(
+                generate_pdf_receipt,
+                o["receipt_no"], str(o["order_date"] or ""), str(o["day_of_week"] or "N/A"),
+                str(o["uname"] or "Customer"), o["user_id"], str(o["u_username"] or ""),
+                str(o["product_name"] or ""), str(o["category_name"] or "DIGITAL"),
+                o["quantity"], float(o["unit_price"] or o["total_bdt"] or 0), float(o["total_bdt"] or 0),
+                bot_info.username,
+            )
+            await update.message.reply_document(
+                document=InputFile(pdf_bio, filename=f"Receipt_{o['receipt_no']}.pdf"),
+                caption=summary_txt,
+                parse_mode=ParseMode.HTML,
+            )
+        except Exception as e:
+            logger.warning(f"Bot check_receipt PDF error: {e}")
+            await update.message.reply_text(summary_txt, parse_mode=ParseMode.HTML)
         return
 
     if state == "ADMIN_WAITING_REN_SUB":
