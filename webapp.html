@@ -1674,24 +1674,9 @@
           <span style="font-size:11.5px;color:var(--muted)">Min: <b id="depMinLbl">৳20</b></span>
         </div>
 
-        <!-- Official Branded Method Cards -->
-        <div class="method-grid">
-          <div class="method-card active" id="mcard-bKash" onclick="selectDepMethod('bKash')">
-            <div class="m-logo" style="background:linear-gradient(135deg,#e2136e,#b80d57)">bKash</div>
-            <b style="font-size:12.5px">bKash</b>
-            <div style="font-size:10px;color:var(--muted)">Send Money</div>
-          </div>
-          <div class="method-card" id="mcard-Nagad" onclick="selectDepMethod('Nagad')">
-            <div class="m-logo" style="background:linear-gradient(135deg,#f7941d,#ed1c24)">Nagad</div>
-            <b style="font-size:12.5px">Nagad</b>
-            <div style="font-size:10px;color:var(--muted)">Send Money</div>
-          </div>
-          <div class="method-card" id="mcard-Binance" onclick="selectDepMethod('Binance')">
-            <div class="m-logo" style="background:linear-gradient(135deg,#f3ba2f,#d99a00);color:#111">USDT</div>
-            <b style="font-size:12.5px">Binance</b>
-            <div style="font-size:10px;color:var(--muted)">Pay / TRC20</div>
-          </div>
-        </div>
+        <!-- Dynamic Branded Method Cards -->
+        <div class="method-grid" id="depMethodGrid" style="grid-template-columns:repeat(auto-fit,minmax(90px,1fr))"></div>
+        <div id="depMethodPromptHint" style="font-size:11.5px;color:var(--muted);margin:-6px 0 10px;text-align:center"></div>
 
         <!-- Live Calculator Display -->
         <div class="calc-display">
@@ -1737,9 +1722,9 @@
       </div>
       <div class="card">
         <h3 id="lblCompPay" style="margin:0 0 6px;font-size:17px">📲 Complete Your Payment</h3>
-        <p style="font-size:12px;color:var(--muted);margin:0 0 12px">
-          Send exactly <b id="verifyAmtShow" style="color:var(--accent)">৳100</b> to the official account below, then submit your Transaction ID (TrxID):
-        </p>
+        <div id="verifyInstrBox" style="font-size:12px;color:var(--muted);margin:0 0 12px;line-height:1.5">
+          Send exactly <b id="verifyAmtShow" style="color:var(--accent)">৳100</b> to the official account below, then complete the verification steps:
+        </div>
 
         <label style="font-size:11px;font-weight:800;color:var(--muted)">OFFICIAL PAYMENT NUMBER / ID (ONE-TAP COPY)</label>
         <div class="copy-box">
@@ -1747,8 +1732,7 @@
           <button class="btn-outline" onclick="copyText(document.getElementById('verifyPayNum').innerText)">📋 Copy</button>
         </div>
 
-        <label style="font-size:12px;font-weight:800;margin-top:10px;display:block">TRANSACTION ID (TrxID)</label>
-        <input id="depTrxInput" type="text" class="input" placeholder="Enter TrxID / Payment Reference" />
+        <div id="depDynamicStepsWrap" style="margin-top:10px;display:flex;flex-direction:column;gap:10px"></div>
 
         <button class="btn-primary" id="depSubmitBtn" onclick="submitDepositRequest()">✅ Verify & Submit Deposit</button>
       </div>
@@ -2010,6 +1994,18 @@
           <div class="adm-tile-icon">📢</div>
           <b>14. Force Join Groups</b>
           <small>Unlimited required groups</small>
+        </div>
+        <div class="adm-tile" style="grid-column:span 2;border-color:var(--green);background:linear-gradient(135deg,var(--card),rgba(16,185,129,0.12))" onclick="openAdminSection('payment_methods')">
+          <div class="row-between">
+            <div style="display:flex;align-items:center;gap:10px">
+              <div class="adm-tile-icon" style="background:rgba(16,185,129,0.18)">💳</div>
+              <div>
+                <b>18. Payment Methods & Binance Auto-Pay</b>
+                <small style="display:block">Unlimited Methods • Per-Method Messages • Multi-Step (Screenshot/TrxID)</small>
+              </div>
+            </div>
+            <span>➔</span>
+          </div>
         </div>
         <div class="adm-tile" style="grid-column:span 2;border-color:var(--purple);background:linear-gradient(135deg,var(--card),rgba(124,58,237,0.12))" onclick="openAdminSection('store_studio')">
           <div class="row-between">
@@ -2280,6 +2276,8 @@
       subcategories: [],
       products: [],
       banners: [],
+      paymentMethods: [],
+      binanceConfigured: false,
       settings: {
         usdt_rate: "125",
         min_deposit_manual: "20",
@@ -2433,6 +2431,11 @@
         APP.subcategories = data.subcategories || [];
         APP.products = data.products || [];
         APP.banners = (data.banners && data.banners.length) ? data.banners : [];
+        if (Array.isArray(data.payment_methods) && data.payment_methods.length) {
+          APP.paymentMethods = data.payment_methods;
+        }
+        APP.binanceConfigured = !!data.binance_configured;
+        renderDepositMethods();
         APP.settings = data.settings || APP.settings;
         if (data.studio) APP.studio = Object.assign({}, APP.studio, data.studio);
         if (data.recent_orders) APP.recentOrders = data.recent_orders;
@@ -3212,20 +3215,48 @@
       }
     }
 
-    // 7. PREMIUM DEPOSIT CALCULATOR SYSTEM
-    function selectDepMethod(m) {
-      APP.depMethod = m;
-      ["bKash", "Nagad", "Binance"].forEach(x => {
-        const el = document.getElementById("mcard-" + x);
-        if (el) el.classList.toggle("active", x === m);
-      });
-      document.getElementById("calcMethodTag").innerText = m;
+    // 7. PREMIUM DEPOSIT CALCULATOR SYSTEM (Dynamic Methods + Multi-Step Verification)
+    function _getActivePaymentMethods() {
+      if (Array.isArray(APP.paymentMethods) && APP.paymentMethods.length) return APP.paymentMethods;
+      return [
+        { id: "bkash", name: "bKash", icon: "📱", subtitle: "Send Money", color_grad: "linear-gradient(135deg,#e2136e,#b80d57)", account_number: APP.settings.bkash_number || "", mode: "manual", steps: [{ type: "text", label: "Transaction ID (TrxID)" }] },
+        { id: "nagad", name: "Nagad", icon: "📱", subtitle: "Send Money", color_grad: "linear-gradient(135deg,#f7941d,#ed1c24)", account_number: APP.settings.nagad_number || "", mode: "manual", steps: [{ type: "text", label: "Transaction ID (TrxID)" }] },
+        { id: "binance", name: "Binance", icon: "💎", subtitle: "Binance Pay (Auto)", color_grad: "linear-gradient(135deg,#f3ba2f,#d99a00)", account_number: APP.settings.binance_id || "", mode: "binance_auto", steps: [{ type: "text", label: "Binance Pay Order ID / Transaction ID" }] }
+      ];
+    }
+
+    function renderDepositMethods() {
+      const grid = document.getElementById("depMethodGrid");
+      if (!grid) return;
+      const list = _getActivePaymentMethods();
+      if (!APP.depMethodId && list.length) {
+        APP.depMethodId = list[0].id;
+        APP.depMethod = list[0].name;
+      }
+      grid.innerHTML = list.map(m => {
+        const isAct = (APP.depMethodId === m.id) || (APP.depMethod === m.name);
+        const bg = m.color_grad || "linear-gradient(135deg,var(--accent),var(--accent2))";
+        return `
+          <div class="method-card ${isAct ? 'active' : ''}" id="mcard-${escHtml(m.id)}" onclick="selectDepMethod('${escHtml(m.id)}')">
+            <div class="m-logo" style="background:${bg}">${escHtml(m.icon || '💳')}</div>
+            <b style="font-size:12.5px">${escHtml(m.name)}</b>
+            <div style="font-size:10px;color:var(--muted)">${escHtml(m.subtitle || (m.mode === 'binance_auto' ? 'Auto Verify' : 'Manual'))}</div>
+          </div>
+        `;
+      }).join("");
+    }
+
+    function selectDepMethod(mIdOrName) {
+      const list = _getActivePaymentMethods();
+      const found = list.find(x => x.id === mIdOrName || x.name === mIdOrName) || list[0];
+      if (!found) return;
+      APP.depMethodId = found.id;
+      APP.depMethod = found.name;
+      renderDepositMethods();
+      document.getElementById("calcMethodTag").innerText = found.name;
+      const hintEl = document.getElementById("depMethodPromptHint");
+      if (hintEl) hintEl.innerText = found.amount_prompt || found.method_prompt || "";
       updateCalcDisplay();
-      document.getElementById("notifDot").style.display = "block";
-      api("/api/notifications/add", {
-        title: "💳 Deposit Started",
-        message: `You opened the ${m} deposit calculator. Complete Send Money & submit TrxID.`
-      });
     }
 
     function setCalcAmt(val) {
@@ -3259,15 +3290,81 @@
         showToast(`⚠️ Minimum deposit is ৳${minDep}`);
         return;
       }
+      const list = _getActivePaymentMethods();
+      const mobj = list.find(x => x.id === APP.depMethodId || x.name === APP.depMethod) || list[0];
       document.getElementById("depStepCalc").classList.add("hidden");
       document.getElementById("depStepVerify").classList.remove("hidden");
-      document.getElementById("verifyMethodBadge").innerText = APP.depMethod;
-      document.getElementById("verifyAmtShow").innerText = `৳${amt} BDT`;
+      document.getElementById("verifyMethodBadge").innerText = mobj ? `${mobj.icon || ''} ${mobj.name}` : APP.depMethod;
 
-      let payNum = APP.settings.bkash_number || "";
-      if (APP.depMethod === "Nagad") payNum = APP.settings.nagad_number || "";
-      if (APP.depMethod === "Binance") payNum = APP.settings.binance_id || "";
+      let payNum = mobj ? (mobj.account_number || "") : "";
+      if (!payNum) {
+        if (APP.depMethod === "Nagad") payNum = APP.settings.nagad_number || "";
+        else if (APP.depMethod === "Binance") payNum = APP.settings.binance_id || "";
+        else payNum = APP.settings.bkash_number || "";
+      }
       document.getElementById("verifyPayNum").innerText = payNum;
+
+      const instrBox = document.getElementById("verifyInstrBox");
+      if (instrBox) {
+        if (mobj && mobj.instruction_msg) {
+          instrBox.innerHTML = mobj.instruction_msg
+            .replace(/\n/g, "<br>")
+            .replace(/\{method\}/g, escHtml(mobj.name))
+            .replace(/\{amount\}/g, `<b>৳${amt} BDT</b>`)
+            .replace(/\{number\}/g, `<b>${escHtml(payNum)}</b>`)
+            .replace(/\{name\}/g, escHtml(APP.user.name || "User"));
+        } else {
+          instrBox.innerHTML = `Send exactly <b id="verifyAmtShow" style="color:var(--accent)">৳${amt} BDT</b> to the official account below, then complete the verification steps:`;
+        }
+      }
+
+      const stepsWrap = document.getElementById("depDynamicStepsWrap");
+      const steps = (mobj && Array.isArray(mobj.steps) && mobj.steps.length) ? mobj.steps : [{ type: "text", label: "Transaction ID (TrxID)" }];
+      APP._depStepValues = steps.map(s => ({ type: s.type || "text", label: s.label || "Step", value: "" }));
+      if (stepsWrap) {
+        stepsWrap.innerHTML = steps.map((s, idx) => {
+          const stype = s.type || "text";
+          if (stype === "screenshot") {
+            return `
+              <div style="background:var(--bg);padding:10px;border-radius:12px;border:1px solid var(--border)">
+                <label style="font-size:12px;font-weight:800;display:block;margin-bottom:6px">📸 Step ${idx + 1}: ${escHtml(s.label || "Payment Screenshot")}</label>
+                <input type="file" accept="image/*" id="depStepFile_${idx}" class="hidden" onchange="onDepScreenshotPick(this, ${idx})" />
+                <button type="button" class="btn-outline" style="width:100%" onclick="document.getElementById('depStepFile_${idx}').click()">🖼️ Choose Screenshot Image</button>
+                <img id="depStepPrev_${idx}" class="hidden" style="margin-top:8px;max-height:140px;border-radius:10px;object-fit:contain;width:100%" />
+              </div>
+            `;
+          }
+          return `
+            <div>
+              <label style="font-size:12px;font-weight:800;display:block;margin-bottom:4px">✍️ Step ${idx + 1}: ${escHtml(s.label || "Transaction ID")}</label>
+              <input id="depStepTxt_${idx}" type="text" class="input" style="margin-bottom:0" placeholder="Enter ${escHtml(s.label || 'details')}..." oninput="APP._depStepValues[${idx}].value = this.value" />
+            </div>
+          `;
+        }).join("");
+      }
+    }
+
+    function onDepScreenshotPick(inputEl, idx) {
+      const file = inputEl.files && inputEl.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = function(ev) {
+        const img = new Image();
+        img.onload = function() {
+          const canvas = document.createElement("canvas");
+          const maxW = 900;
+          const scale = img.width > maxW ? maxW / img.width : 1;
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+          if (APP._depStepValues && APP._depStepValues[idx]) APP._depStepValues[idx].value = dataUrl;
+          const prev = document.getElementById("depStepPrev_" + idx);
+          if (prev) { prev.src = dataUrl; prev.classList.remove("hidden"); }
+        };
+        img.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
     }
 
     function backToCalcStep() {
@@ -3277,24 +3374,33 @@
 
     async function submitDepositRequest() {
       const amt = parseFloat(APP.calcAmountStr || "0") || 0;
-      const trx = document.getElementById("depTrxInput").value.trim();
-      if (!trx) {
-        showToast("⚠️ Please enter your Transaction ID (TrxID)");
-        return;
+      const steps = APP._depStepValues || [];
+      for (let i = 0; i < steps.length; i++) {
+        if (!String(steps[i].value || "").trim()) {
+          showToast(`⚠️ Step ${i + 1} (${steps[i].label}) পূরণ করুন!`);
+          return;
+        }
       }
+      const txtParts = steps.filter(s => s.type !== "screenshot").map(s => s.value.trim()).filter(Boolean);
+      const trx = txtParts.join(" | ") || "Screenshot Attached";
       const btn = document.getElementById("depSubmitBtn");
       btn.disabled = true;
-      btn.innerText = "⏳ Submitting...";
-      const res = await api("/api/deposit", { method: APP.depMethod, amount: amt, trx_id: trx });
+      btn.innerText = "⏳ Verifying...";
+      const res = await api("/api/deposit", {
+        method_id: APP.depMethodId || "",
+        method: APP.depMethod,
+        amount: amt,
+        trx_id: trx,
+        steps: steps
+      });
       btn.disabled = false;
       btn.innerText = "✅ Verify & Submit Deposit";
       if (res.ok) {
-        document.getElementById("depTrxInput").value = "";
         if (res.auto_approved) {
           showToast(res.message || "✅ Binance payment verified & balance added!");
           await boot();
         } else {
-          showToast("✅ Deposit request submitted! Admin will approve shortly.");
+          showToast(res.message || "✅ Deposit request submitted! Admin will approve shortly.");
         }
         backToCalcStep();
         switchPage("home");
@@ -4228,6 +4334,61 @@
       }
 
       // 17. Clean 5-Button Store Studio Hub (No Clutter)
+      else if (sec === "payment_methods") {
+        badge.innerText = "💳 PAYMENT METHODS & AUTO-PAY";
+        const r = await api("/api/admin/payment_methods", { action: "list" });
+        APP._admPMs = (r && r.methods) || _getActivePaymentMethods();
+        const bConf = !!(r && r.binance_configured);
+        box.innerHTML = `
+          <div class="card">
+            <div class="row-between" style="margin-bottom:8px">
+              <h4 style="margin:0">💎 Binance Pay Auto-Verification</h4>
+              <span class="badge ${bConf ? 'badge-ok' : 'badge-warn'}">${bConf ? '🟢 Keys Loaded' : '🔴 Not Configured'}</span>
+            </div>
+            <p style="font-size:11.5px;color:var(--muted);margin:0 0 8px">
+              Render Environment-এ <code>BINANCE_API_KEY</code> ও <code>BINANCE_API_SECRET</code> বসালে অটো পেমেন্ট কাজ করবে। অথবা নিচে থেকেও সেভ ও টেস্ট করতে পারো:
+            </p>
+            <div style="display:flex;gap:6px;margin-bottom:8px">
+              <button class="btn-primary" style="flex:1" onclick="admTestBinance()">🔌 Test Binance API</button>
+              <button class="btn-outline" onclick="document.getElementById('admBinKeyBox').classList.toggle('hidden')">🔑 Set Keys</button>
+            </div>
+            <div id="admBinTestRes" style="font-size:11.5px;margin-bottom:6px"></div>
+            <div id="admBinKeyBox" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border)">
+              <input id="admBinKeyIn" class="input" placeholder="Binance API Key (Enable Reading Only)" />
+              <input id="admBinSecIn" type="password" class="input" placeholder="Binance Secret Key" />
+              <button class="btn-outline" style="width:100%" onclick="admSaveBinanceKeys()">💾 Save API Keys</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="row-between" style="margin-bottom:10px">
+              <h4 style="margin:0">💳 Custom Payment Methods (${APP._admPMs.length})</h4>
+              <button class="btn-primary" style="width:auto;padding:6px 12px;font-size:12px" onclick="admAddNewPM()">➕ Add Method</button>
+            </div>
+            <div id="admPMListWrap" style="display:flex;flex-direction:column;gap:8px">
+              ${APP._admPMs.map((m, idx) => `
+                <div style="padding:10px;border-radius:12px;border:1px solid var(--border);background:var(--bg)">
+                  <div class="row-between">
+                    <div>
+                      <b>${escHtml(m.icon || '💳')} ${escHtml(m.name)}</b>
+                      <span class="badge" style="margin-left:4px;font-size:10px">${m.mode === 'binance_auto' ? '⚡ Auto' : '👤 Manual'}</span>
+                      <span class="badge" style="font-size:10px">${m.is_active !== false ? '🟢 ON' : '🔴 OFF'}</span>
+                      <div style="font-size:11px;color:var(--muted);margin-top:2px">${escHtml(m.account_number || 'No number')} • ${(m.steps || []).length} Step(s)</div>
+                    </div>
+                    <div style="display:flex;gap:4px">
+                      <button class="btn-outline" style="padding:5px 9px;font-size:11px" onclick="admOpenPMEditor(${idx})">✏️ Edit</button>
+                      <button class="btn-outline" style="padding:5px 8px;font-size:11px;color:var(--red)" onclick="admDeletePM(${idx})">🗑️</button>
+                    </div>
+                  </div>
+                </div>
+              `).join("")}
+            </div>
+          </div>
+
+          <div id="admPMEditorCard" class="card hidden"></div>
+        `;
+      }
+
       else if (sec === "store_studio") {
         badge.innerText = "🎨 STORE STUDIO";
         box.innerHTML = `
@@ -5950,6 +6111,155 @@
       applyLanguageLabels();
       showToast("✅ Product Guarantee badges saved!");
     }
+    async function admTestBinance() {
+      const el = document.getElementById("admBinTestRes");
+      if (el) el.innerHTML = "⏳ Testing Binance API connection...";
+      const r = await api("/api/admin/test_binance", {});
+      if (el) {
+        el.innerHTML = r.ok
+          ? `<span style="color:var(--green);font-weight:700">${escHtml(r.message)}</span>`
+          : `<span style="color:var(--red);font-weight:700">❌ ${escHtml(r.error || 'Failed')}</span>`;
+      }
+    }
+
+    async function admSaveBinanceKeys() {
+      const api_key = document.getElementById("admBinKeyIn")?.value.trim() || "";
+      const api_secret = document.getElementById("admBinSecIn")?.value.trim() || "";
+      if (!api_key || !api_secret) return showToast("⚠️ Both API Key & Secret required");
+      await api("/api/admin/payment_methods", { action: "save_binance_keys", api_key, api_secret });
+      showToast("✅ Binance API keys saved!");
+      openAdminSection("payment_methods");
+    }
+
+    function admAddNewPM() {
+      const idx = APP._admPMs.length;
+      APP._admPMs.push({
+        id: "pm_" + Date.now(),
+        name: "New Method",
+        icon: "💳",
+        subtitle: "Send Money",
+        color_grad: "linear-gradient(135deg,#0ea5e9,#2563eb)",
+        account_number: "",
+        mode: "manual",
+        is_active: true,
+        method_prompt: "",
+        amount_prompt: "",
+        instruction_msg: "💳 <b>{method} পেমেন্ট নির্দেশিকা:</b>\n💰 পরিমাণ: <b>{amount} BDT</b>\n📌 নাম্বার: <code>{number}</code>",
+        success_msg: "✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>",
+        steps: [{ type: "text", label: "Transaction ID (TrxID)" }]
+      });
+      admOpenPMEditor(idx);
+    }
+
+    async function admDeletePM(idx) {
+      APP._admPMs.splice(idx, 1);
+      await api("/api/admin/payment_methods", { action: "save_all", methods: APP._admPMs });
+      await boot();
+      openAdminSection("payment_methods");
+      showToast("🗑️ Payment method removed!");
+    }
+
+    function admOpenPMEditor(idx) {
+      const m = APP._admPMs[idx];
+      if (!m) return;
+      APP._editingPMIdx = idx;
+      const card = document.getElementById("admPMEditorCard");
+      if (!card) return;
+      card.classList.remove("hidden");
+      const steps = Array.isArray(m.steps) && m.steps.length ? m.steps : [{ type: "text", label: "Transaction ID (TrxID)" }];
+      card.innerHTML = `
+        <h4 style="margin:0 0 10px">✏️ Edit: ${escHtml(m.icon || '💳')} ${escHtml(m.name)}</h4>
+        <div class="row-between" style="gap:6px">
+          <div style="flex:1"><label style="font-size:11px;font-weight:700">Name</label><input id="pmEdName" class="input" value="${escHtml(m.name)}" /></div>
+          <div style="width:70px"><label style="font-size:11px;font-weight:700">Icon</label><input id="pmEdIcon" class="input" value="${escHtml(m.icon || '💳')}" /></div>
+        </div>
+        <div class="row-between" style="gap:6px">
+          <div style="flex:1"><label style="font-size:11px;font-weight:700">Subtitle</label><input id="pmEdSub" class="input" value="${escHtml(m.subtitle || '')}" /></div>
+          <div style="flex:1"><label style="font-size:11px;font-weight:700">Status</label>
+            <select id="pmEdActive" class="input">
+              <option value="1" ${m.is_active !== false ? 'selected' : ''}>🟢 Active</option>
+              <option value="0" ${m.is_active === false ? 'selected' : ''}>🔴 Disabled</option>
+            </select>
+          </div>
+        </div>
+        <label style="font-size:11px;font-weight:700">Payment Number / Pay ID / Address</label>
+        <input id="pmEdNum" class="input" value="${escHtml(m.account_number || '')}" />
+        <label style="font-size:11px;font-weight:700">Verification Mode</label>
+        <select id="pmEdMode" class="input">
+          <option value="manual" ${m.mode !== 'binance_auto' ? 'selected' : ''}>👤 Manual (Admin Approve)</option>
+          <option value="binance_auto" ${m.mode === 'binance_auto' ? 'selected' : ''}>⚡ Auto (Binance Pay API)</option>
+        </select>
+
+        <div style="margin:10px 0;padding:10px;border-radius:12px;border:1px solid var(--border);background:var(--bg)">
+          <b style="font-size:12px;display:block;margin-bottom:6px">💬 Per-Method Messages Section</b>
+          <label style="font-size:11px;color:var(--muted)">Method Selection / Intro Prompt</label>
+          <input id="pmEdMethodMsg" class="input" value="${escHtml(m.method_prompt || '')}" placeholder="e.g. Send Money / Cash In..." />
+          <label style="font-size:11px;color:var(--muted)">Deposit Amount Prompt</label>
+          <input id="pmEdAmtMsg" class="input" value="${escHtml(m.amount_prompt || '')}" placeholder="e.g. কত টাকা ডিপোজিট করবেন লিখুন..." />
+          <label style="font-size:11px;color:var(--muted)">Payment Instruction Message ({amount}, {number}, {method})</label>
+          <textarea id="pmEdInstrMsg" rows="3" placeholder="Payment instructions...">${escHtml(m.instruction_msg || '')}</textarea>
+          <label style="font-size:11px;color:var(--muted)">Success Message After Submit</label>
+          <input id="pmEdSuccMsg" class="input" style="margin-bottom:0" value="${escHtml(m.success_msg || '')}" placeholder="✅ ডিপোজিট সাবমিটেড!" />
+        </div>
+
+        <div style="margin:10px 0">
+          <div class="row-between" style="margin-bottom:6px">
+            <b style="font-size:12px">📋 Verification Steps (User Submission)</b>
+            <button type="button" class="btn-outline" style="padding:3px 9px;font-size:11px;border-color:var(--accent);color:var(--accent)" onclick="admAddPMStepRow()">➕ Add Step</button>
+          </div>
+          <div id="pmEdStepsWrap" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+
+        <button class="btn-primary" onclick="admSavePM()">💾 Save Payment Method</button>
+      `;
+      const sw = document.getElementById("pmEdStepsWrap");
+      steps.forEach(st => admAddPMStepRow(st.type, st.label));
+      card.scrollIntoView({ behavior: "smooth" });
+    }
+
+    function admAddPMStepRow(stype = "text", slabel = "") {
+      const wrap = document.getElementById("pmEdStepsWrap");
+      if (!wrap) return;
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;gap:6px;align-items:center;background:var(--bg);padding:6px 8px;border-radius:10px;border:1px solid var(--border)";
+      row.innerHTML = `
+        <select class="input pm-step-type" style="margin:0;width:115px;padding:6px;font-size:11px">
+          <option value="text" ${stype !== 'screenshot' ? 'selected' : ''}>✍️ Text / TrxID</option>
+          <option value="screenshot" ${stype === 'screenshot' ? 'selected' : ''}>📸 Screenshot</option>
+        </select>
+        <input class="input pm-step-lbl" style="margin:0;flex:1;padding:6px 8px;font-size:11.5px" placeholder="Prompt (e.g. Screenshot দিন)" value="${escHtml(slabel)}" />
+        <button type="button" class="btn-outline" style="padding:4px 8px;color:var(--red);font-size:11px" onclick="this.parentElement.remove()">✕</button>
+      `;
+      wrap.appendChild(row);
+    }
+
+    async function admSavePM() {
+      const idx = APP._editingPMIdx;
+      if (idx === undefined || !APP._admPMs[idx]) return;
+      const m = APP._admPMs[idx];
+      m.name = document.getElementById("pmEdName").value.trim() || "Method";
+      m.icon = document.getElementById("pmEdIcon").value.trim() || "💳";
+      m.subtitle = document.getElementById("pmEdSub").value.trim();
+      m.is_active = document.getElementById("pmEdActive").value === "1";
+      m.account_number = document.getElementById("pmEdNum").value.trim();
+      m.mode = document.getElementById("pmEdMode").value;
+      m.method_prompt = document.getElementById("pmEdMethodMsg").value.trim();
+      m.amount_prompt = document.getElementById("pmEdAmtMsg").value.trim();
+      m.instruction_msg = document.getElementById("pmEdInstrMsg").value.trim();
+      m.success_msg = document.getElementById("pmEdSuccMsg").value.trim();
+      const stepRows = Array.from(document.querySelectorAll("#pmEdStepsWrap > div"));
+      m.steps = stepRows.map((r, i) => ({
+        id: "step_" + (i + 1),
+        type: r.querySelector(".pm-step-type")?.value || "text",
+        label: r.querySelector(".pm-step-lbl")?.value.trim() || ("Step " + (i + 1))
+      })).filter(s => s.label);
+      if (!m.steps.length) m.steps = [{ id: "step_1", type: "text", label: "Transaction ID (TrxID)" }];
+      await api("/api/admin/payment_methods", { action: "save_all", methods: APP._admPMs });
+      await boot();
+      openAdminSection("payment_methods");
+      showToast("✅ Payment method saved!");
+    }
+
     async function admBotAct(action, extra = {}) {
       await api("/api/admin/bot_control", Object.assign({ action }, extra));
       openAdminSection("bot_control");
