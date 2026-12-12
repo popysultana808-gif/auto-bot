@@ -2956,10 +2956,15 @@
       const plan = g.plans.find(x => x.id == prodId) || g.plans[0];
       APP.selectedPlan = plan;
       const pb = (APP.studio.prod_badges_map || {})[String(plan.id)] || {};
-      const bfEl = document.getElementById("lblBadgeFast");
-      const bvEl = document.getElementById("lblBadgeVer");
-      if (bfEl) bfEl.innerText = pb.fast || APP.studio.badge_fast || (I18N[APP.lang] && I18N[APP.lang].badgeFast) || "⚡ Instant / Fast Delivery";
-      if (bvEl) bvEl.innerText = pb.verified || APP.studio.badge_verified || (I18N[APP.lang] && I18N[APP.lang].badgeVer) || "✅ 100% Verified";
+      const gRow = document.querySelector(".guarantee-row");
+      const bList = (Array.isArray(pb.list) && pb.list.length) ? pb.list : [
+        pb.fast || APP.studio.badge_fast || (I18N[APP.lang] && I18N[APP.lang].badgeFast) || "⚡ Instant / Fast Delivery",
+        pb.verified || APP.studio.badge_verified || (I18N[APP.lang] && I18N[APP.lang].badgeVer) || "✅ 100% Verified"
+      ].filter(Boolean);
+      if (gRow) {
+        const soldTxt = document.getElementById("bdSoldBadge") ? document.getElementById("bdSoldBadge").innerText : `🔥 ${plan.sold_count || 0} sold`;
+        gRow.innerHTML = bList.map((txt, idx) => `<span class="g-badge" id="${idx === 0 ? 'lblBadgeFast' : idx === 1 ? 'lblBadgeVer' : 'lblBadge_' + idx}">${escHtml(txt)}</span>`).join("") + `<span class="g-badge" id="bdSoldBadge">${escHtml(soldTxt)}</span>`;
+      }
 
       const catLow = (g.cat_name || "").toLowerCase();
       const defaultDesc = catLow.includes("vpn")
@@ -2984,7 +2989,10 @@
       const customLines = (APP.studio.prod_details_map || {})[String(plan.id)];
       let detailItems = [];
       if (Array.isArray(customLines) && customLines.length) {
-        detailItems = customLines.map(ln => ({ ico: "✅", text: ln }));
+        detailItems = customLines.map(ln => {
+          const m = String(ln || "").trim().match(/^([^\w\s\d]{1,3})\s+(.+)$/u);
+          return m ? { ico: m[1], text: m[2] } : { ico: "✅", text: ln };
+        });
       } else if (catLow.includes("proxy")) {
         detailItems = [
           { ico: "🌐", text: "Premium Proxy 195+ Countries" },
@@ -3282,7 +3290,12 @@
       btn.innerText = "✅ Verify & Submit Deposit";
       if (res.ok) {
         document.getElementById("depTrxInput").value = "";
-        showToast("✅ Deposit request submitted! Admin will approve shortly.");
+        if (res.auto_approved) {
+          showToast(res.message || "✅ Binance payment verified & balance added!");
+          await boot();
+        } else {
+          showToast("✅ Deposit request submitted! Admin will approve shortly.");
+        }
         backToCalcStep();
         switchPage("home");
       } else {
@@ -4046,11 +4059,15 @@
             <select id="bnTargetSub" class="input">${subOpts}</select>
             <button class="btn-primary" onclick="admAddBanner()">➕ Add Ad Banner</button>
             <div style="margin-top:12px">
-              ${banners.map(b => `
+              ${banners.map((b, idx) => `
                 <div style="padding:9px 0;border-bottom:1px solid var(--border);font-size:12px">
-                  <div class="row-between">
-                    <div><b>${escHtml(b.title)}</b><div style="color:var(--muted);font-size:11px">${escHtml(b.badge_text || '')} ${b.image_url ? "• 🖼️ Has Photo" : "• (No Photo)"}</div></div>
-                    <button class="btn-outline" style="color:var(--red);padding:4px 8px" onclick="admDelBanner(${b.id})">🗑️</button>
+                  <div class="row-between" style="gap:6px">
+                    <div style="flex:1;min-width:0"><b>#${idx + 1} ${escHtml(b.title)}</b><div style="color:var(--muted);font-size:11px">${escHtml(b.badge_text || '')} ${b.image_url ? "• 🖼️ Has Photo" : "• (No Photo)"}</div></div>
+                    <div style="display:flex;gap:4px;flex-shrink:0">
+                      ${idx > 0 ? `<button class="btn-outline" style="padding:4px 7px" onclick="admMoveBanner(${b.id}, 'up')" title="Move Up">⬆️</button>` : ""}
+                      ${idx < banners.length - 1 ? `<button class="btn-outline" style="padding:4px 7px" onclick="admMoveBanner(${b.id}, 'down')" title="Move Down">⬇️</button>` : ""}
+                      <button class="btn-outline" style="color:var(--red);padding:4px 8px" onclick="admDelBanner(${b.id})">🗑️</button>
+                    </div>
                   </div>
                   <input type="file" accept="image/*" id="bnEditPick_${b.id}" class="hidden" onchange="admPickAndSaveBannerImg(this, ${b.id})" />
                   <div class="row-between" style="gap:6px;margin-top:6px">
@@ -4424,13 +4441,19 @@
             <h4 style="margin:0 0 8px">📝 Edit Product Details & Guarantee Badges (Per-Product)</h4>
             <label style="font-size:11px;font-weight:700;color:var(--muted);display:block;margin-bottom:4px">Select Product:</label>
             <select id="pdEditSel" class="input" onchange="studioLoadProdDetails()"></select>
-            <label style="font-size:11px;font-weight:700;color:var(--muted);display:block;margin-bottom:4px">🏷️ Guarantee Badges (For Selected Product):</label>
-            <input id="stBadgeFastIn" class="input" value="${escHtml(APP.studio.badge_fast || '⚡ Instant / Fast Delivery')}" placeholder="⚡ Instant / Fast Delivery" />
-            <input id="stBadgeVerIn" class="input" value="${escHtml(APP.studio.badge_verified || '✅ 100% Verified')}" placeholder="✅ 100% Verified" />
-            <button class="btn-outline" style="width:100%;margin-bottom:12px;border-color:var(--accent);color:var(--accent)" onclick="studioSaveBadges()">💾 Save Guarantee Badges for This Product</button>
-            <label style="font-size:11px;font-weight:700;color:var(--muted);display:block;margin-bottom:4px">📋 Product Details Icon Lines (1 per row):</label>
-            <textarea id="pdEditLines" rows="4" placeholder="1 feature line per row..."></textarea>
-            <button class="btn-primary" onclick="studioSaveProdDetails()">💾 Save Details Lines for This Product</button>
+            <div class="row-between" style="margin-bottom:6px">
+              <label style="font-size:11px;font-weight:700;color:var(--muted)">🏷️ Guarantee Badges (For Selected Product):</label>
+              <button type="button" class="btn-outline" style="padding:3px 9px;font-size:11px;border-color:var(--accent);color:var(--accent)" onclick="studioAddBadgeRow('')">➕ Add Badge</button>
+            </div>
+            <div id="pdBadgesList" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+            <button class="btn-outline" style="width:100%;margin-bottom:14px;border-color:var(--accent);color:var(--accent)" onclick="studioSaveBadges()">💾 Save Guarantee Badges for This Product</button>
+
+            <div class="row-between" style="margin-bottom:6px">
+              <label style="font-size:11px;font-weight:700;color:var(--muted)">📋 Product Details Cards (Each row = 1 Card):</label>
+              <button type="button" class="btn-outline" style="padding:3px 9px;font-size:11px;border-color:var(--accent);color:var(--accent)" onclick="studioAddDetailCardRow('')">➕ Add Detail Card</button>
+            </div>
+            <div id="pdDetailsCardList" style="display:flex;flex-direction:column;gap:8px;margin-bottom:10px"></div>
+            <button class="btn-primary" onclick="studioSaveProdDetails()">💾 Save Details Cards for This Product</button>
           </div>
 
           <div class="card">
@@ -5020,6 +5043,16 @@
       showToast("🗑️ Banner removed!");
       await boot();
       openAdminSection("banners_popup");
+    }
+
+    async function admMoveBanner(bid, dir) {
+      const r = await api("/api/admin/banners", { action: "move", banner_id: bid, direction: dir });
+      if (r && r.ok) {
+        if (APP.adminOverview && r.banners) APP.adminOverview.banners = r.banners;
+        await boot();
+        openAdminSection("banners_popup");
+        showToast("↕️ Banner position updated!");
+      }
     }
 
     async function admSavePopup() {
@@ -5880,11 +5913,40 @@
         if (r.ok) { showToast("🖼️ Banner photo saved!"); await boot(); openAdminSection("banners_popup"); }
       } catch (e) { showToast("❌ Image error"); }
     }
+    function studioAddBadgeRow(val = "") {
+      const wrap = document.getElementById("pdBadgesList");
+      if (!wrap) return;
+      const row = document.createElement("div");
+      row.className = "row-between";
+      row.style.cssText = "gap:6px;background:var(--bg);padding:6px 8px;border-radius:10px;border:1px solid var(--border)";
+      row.innerHTML = `
+        <input class="input pd-badge-in" style="margin:0;flex:1;padding:6px 8px;font-size:12px" placeholder="e.g. ⚡ Instant / Fast Delivery" value="${escHtml(val)}" />
+        <button type="button" class="btn-outline" style="padding:4px 8px;color:var(--red);font-size:11px" onclick="this.parentElement.remove()">✕</button>
+      `;
+      wrap.appendChild(row);
+    }
+
+    function studioAddDetailCardRow(val = "") {
+      const wrap = document.getElementById("pdDetailsCardList");
+      if (!wrap) return;
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;gap:6px;background:var(--bg);padding:8px 10px;border-radius:12px;border:1px solid var(--border);box-shadow:0 1px 3px rgba(0,0,0,0.04)";
+      row.innerHTML = `
+        <span style="font-size:15px">📌</span>
+        <input class="input pd-detail-in" style="margin:0;flex:1;padding:6px 8px;font-size:12px" placeholder="e.g. ⚡ INSTANT DELIVERY: Automated to inbox" value="${escHtml(val)}" />
+        <button type="button" class="btn-outline" style="padding:4px 8px;color:var(--red);font-size:11px" onclick="this.parentElement.remove()">✕</button>
+      `;
+      wrap.appendChild(row);
+    }
+
     async function studioSaveBadges() {
       const pid = document.getElementById("pdEditSel")?.value || "0";
-      const badge_fast = document.getElementById("stBadgeFastIn")?.value.trim() || "⚡ Instant / Fast Delivery";
-      const badge_verified = document.getElementById("stBadgeVerIn")?.value.trim() || "✅ 100% Verified";
-      await studioAction("save_badges", { product_id: pid, badge_fast, badge_verified }, "studio_details_flash");
+      const badges = Array.from(document.querySelectorAll("#pdBadgesList .pd-badge-in"))
+        .map(el => el.value.trim())
+        .filter(Boolean);
+      const badge_fast = badges[0] || "⚡ Instant / Fast Delivery";
+      const badge_verified = badges[1] || "✅ 100% Verified";
+      await studioAction("save_badges", { product_id: pid, badges, badge_fast, badge_verified }, "studio_details_flash");
       applyLanguageLabels();
       showToast("✅ Product Guarantee badges saved!");
     }
@@ -5942,19 +6004,33 @@
       const pid = document.getElementById("pdEditSel")?.value;
       const map = APP.studio.prod_details_map || {};
       const lines = map[String(pid)] || [];
-      const ta = document.getElementById("pdEditLines");
-      if (ta) ta.value = lines.join("\n");
+      const dcWrap = document.getElementById("pdDetailsCardList");
+      if (dcWrap) {
+        dcWrap.innerHTML = "";
+        if (lines.length) {
+          lines.forEach(ln => studioAddDetailCardRow(ln));
+        } else {
+          studioAddDetailCardRow("");
+        }
+      }
       const bmap = APP.studio.prod_badges_map || {};
       const pb = bmap[String(pid)] || {};
-      const bf = document.getElementById("stBadgeFastIn");
-      const bv = document.getElementById("stBadgeVerIn");
-      if (bf) bf.value = pb.fast || APP.studio.badge_fast || "⚡ Instant / Fast Delivery";
-      if (bv) bv.value = pb.verified || APP.studio.badge_verified || "✅ 100% Verified";
+      const bWrap = document.getElementById("pdBadgesList");
+      if (bWrap) {
+        bWrap.innerHTML = "";
+        let bList = Array.isArray(pb.list) && pb.list.length ? pb.list : [
+          pb.fast || APP.studio.badge_fast || "⚡ Instant / Fast Delivery",
+          pb.verified || APP.studio.badge_verified || "✅ 100% Verified"
+        ].filter(Boolean);
+        bList.forEach(b => studioAddBadgeRow(b));
+      }
     }
 
     async function studioSaveProdDetails() {
       const pid = document.getElementById("pdEditSel")?.value;
-      const lines = (document.getElementById("pdEditLines")?.value || "").split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+      const lines = Array.from(document.querySelectorAll("#pdDetailsCardList .pd-detail-in"))
+        .map(el => el.value.trim())
+        .filter(Boolean);
       await studioAction("save_prod_details", { product_id: pid, details: lines }, "studio_details_flash");
     }
 
