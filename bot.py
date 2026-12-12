@@ -1855,6 +1855,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 "menu_layout": get_menu_layout(),
                 "ai_custom_rules": get_setting("ai_custom_rules", ""),
                 "unread_notifs": unread_n,
+                "payment_methods": [m for m in get_payment_methods() if m.get("is_active", True)],
+                "binance_configured": bool(_get_binance_creds()[0] and _get_binance_creds()[1]),
                 "studio": get_studio_config(),
                 "recent_orders": _get_recent_orders_for_ticker(),
             })
@@ -2277,13 +2279,22 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "message": "🧾 অফিশিয়াল PDF রিসিট আপনার টেলিগ্রাম ইনবক্সে পাঠানো হয়েছে!"})
 
             if path == "/api/deposit":
-                method = str(body.get("method", "bKash"))
-                amount = float(body.get("amount", 0))
+                method_id = str(body.get("method_id", "")).strip()
+                method = str(body.get("method", "bKash")).strip()
+                mobj = find_payment_method(method_id or method)
+                if mobj:
+                    method = mobj.get("name", method)
+                is_binance_auto = (mobj.get("mode") == "binance_auto") or (not mobj and method.lower() == "binance")
+                amount = float(body.get("amount", 0) or 0)
+                steps = body.get("steps") or []
                 trx_id = str(body.get("trx_id", "")).strip()
+                if not trx_id and isinstance(steps, list):
+                    txt_vals = [str(s.get("value", "")).strip() for s in steps if s.get("type") != "screenshot" and str(s.get("value", "")).strip()]
+                    trx_id = " | ".join(txt_vals) if txt_vals else ("Screenshot Attached" if any(s.get("type") == "screenshot" and s.get("value") for s in steps) else "")
                 min_dep = float(get_setting("min_deposit_manual", "20.0"))
                 if not trx_id:
-                    return self._send_json({"ok": False, "error": "Valid TrxID / Order ID is required."})
-                if method.strip().lower() == "binance":
+                    return self._send_json({"ok": False, "error": "Please complete all required verification steps."})
+                if is_binance_auto:
                     bres = process_binance_auto_deposit(uid, trx_id, amount)
                     if bres.get("auto_approved"):
                         bdt_val = bres["bdt_amount"]
@@ -2314,16 +2325,27 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                             "usdt_amount": u_amt,
                             "message": f"✅ Binance পেমেন্ট ভেরিফাইড! ৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) আপনার ব্যালেন্সে যোগ হয়েছে।"
                         })
-                    elif not bres.get("fallback_manual"):
-                        return self._send_json({"ok": False, "error": bres.get("error", "Binance verification failed.")})
+                    return self._send_json({"ok": False, "error": bres.get("error", "Binance verification failed.")})
                 if amount < min_dep:
-                    return self._send_json({"ok": False, "error": f"Minimum deposit is ৳{min_dep:.0f} BDT and valid TrxID is required."})
+                    return self._send_json({"ok": False, "error": f"Minimum deposit is ৳{min_dep:.0f} BDT."})
+                clean_steps = []
+                b64_screenshots = []
+                if isinstance(steps, list):
+                    for s in steps:
+                        stype = str(s.get("type", "text"))
+                        slabel = str(s.get("label", "Step"))
+                        sval = str(s.get("value", ""))
+                        if stype == "screenshot" and sval.startswith("data:image"):
+                            b64_screenshots.append((slabel, sval))
+                            clean_steps.append({"type": "screenshot", "label": slabel, "value": "[Screenshot Attached]"})
+                        elif sval.strip():
+                            clean_steps.append({"type": stype, "label": slabel, "value": sval.strip()})
                 conn = get_db()
                 c = conn.cursor()
                 now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
                 c.execute(
-                    "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
-                    (uid, method, amount, trx_id, now_str),
+                    "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at, steps_json) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+                    (uid, method, amount, trx_id, now_str, json.dumps(clean_steps, ensure_ascii=False)),
                 )
                 dep_id = c.lastrowid
                 conn.commit()
@@ -2335,27 +2357,44 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                             InlineKeyboardButton("✅ Approve", callback_data=f"adm_dep_approve_{dep_id}"),
                             InlineKeyboardButton("❌ Reject", callback_data=f"adm_dep_reject_{dep_id}")
                         ]]))
+                        step_lines = "\n".join([f"• <b>{html.escape(cs['label'])}:</b> <code>{html.escape(cs['value'])}</code>" for cs in clean_steps])
+                        caption_txt = (
+                            f"🔔 <b>Mini App Deposit Request</b>\n"
+                            f"👤 User: {html.escape(tg_u.get('first_name', 'User'))} (<code>{uid}</code>)\n"
+                            f"💳 Method: <b>{html.escape(method)}</b>\n"
+                            f"💰 Amount: <b>{amount:.2f} BDT</b>\n"
+                            f"🔑 TrxID: <code>{html.escape(trx_id)}</code>"
+                            + (f"\n\n📋 <b>Submitted Steps:</b>\n{step_lines}" if step_lines else "")
+                        )
                         try:
-                            sent = await _GLOBAL_BOT_APP.bot.send_message(
-                                chat_id=SUPER_ADMIN_ID,
-                                text=(
-                                    f"🔔 <b>Mini App Deposit Request</b>\n"
-                                    f"👤 User: {tg_u.get('first_name', 'User')} (<code>{uid}</code>)\n"
-                                    f"💳 Method: <b>{method}</b>\n"
-                                    f"💰 Amount: <b>{amount:.2f} BDT</b>\n"
-                                    f"🔑 TrxID: <code>{trx_id}</code>"
-                                ),
-                                parse_mode=ParseMode.HTML,
-                                reply_markup=kb,
-                            )
-                            _c2 = get_db()
-                            _c2.cursor().execute("UPDATE deposits SET admin_msg_id = ? WHERE id = ?", (sent.message_id, dep_id))
-                            _c2.commit()
-                            _c2.close()
+                            sent = None
+                            if b64_screenshots:
+                                import base64
+                                raw_b64 = b64_screenshots[0][1].split(",", 1)[-1]
+                                img_bytes = base64.b64decode(raw_b64)
+                                sent = await _GLOBAL_BOT_APP.bot.send_photo(
+                                    chat_id=SUPER_ADMIN_ID,
+                                    photo=io.BytesIO(img_bytes),
+                                    caption=caption_txt[:1020],
+                                    parse_mode=ParseMode.HTML,
+                                    reply_markup=kb,
+                                )
+                            else:
+                                sent = await _GLOBAL_BOT_APP.bot.send_message(
+                                    chat_id=SUPER_ADMIN_ID,
+                                    text=caption_txt,
+                                    parse_mode=ParseMode.HTML,
+                                    reply_markup=kb,
+                                )
+                            if sent:
+                                _c2 = get_db()
+                                _c2.cursor().execute("UPDATE deposits SET admin_msg_id = ? WHERE id = ?", (sent.message_id, dep_id))
+                                _c2.commit()
+                                _c2.close()
                         except Exception:
                             pass
                     asyncio.run_coroutine_threadsafe(_send_web_dep_alert(), _GLOBAL_EVENT_LOOP)
-                return self._send_json({"ok": True})
+                return self._send_json({"ok": True, "message": (mobj.get("success_msg") if mobj else "") or "✅ Deposit request submitted!"})
 
             if path == "/api/order":
                 pid = int(body.get("product_id", 0))
@@ -2950,6 +2989,32 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                                 logger.warning(f"check_receipt send_pdf error: {e}")
                         asyncio.run_coroutine_threadsafe(_send_rcp_pdf_bg(), _GLOBAL_EVENT_LOOP)
                     return self._send_json({"ok": True, "authentic": True, "order": order_dict})
+
+                if path == "/api/admin/test_binance":
+                    conn.close()
+                    return self._send_json(test_binance_api_connection())
+
+                if path == "/api/admin/payment_methods":
+                    action = str(body.get("action", "list"))
+                    if action == "save_all":
+                        methods = body.get("methods", [])
+                        if isinstance(methods, list):
+                            save_payment_methods(methods)
+                    elif action == "save_binance_keys":
+                        ak = str(body.get("api_key", "")).strip()
+                        sec = str(body.get("api_secret", "")).strip()
+                        if ak:
+                            set_setting("binance_api_key", ak)
+                        if sec:
+                            set_setting("binance_api_secret", sec)
+                    conn.close()
+                    ak_cur, sec_cur = _get_binance_creds()
+                    return self._send_json({
+                        "ok": True,
+                        "methods": get_payment_methods(),
+                        "binance_configured": bool(ak_cur and sec_cur),
+                        "binance_key_preview": (ak_cur[:6] + "..." + ak_cur[-4:]) if len(ak_cur) > 10 else ("Set" if ak_cur else ""),
+                    })
 
                 if path == "/api/admin/banners":
                     action = str(body.get("action", "add"))
@@ -3699,6 +3764,10 @@ def init_db():
         FOREIGN KEY (user_id) REFERENCES users (user_id)
     )
     """)
+    try:
+        cursor.execute("ALTER TABLE deposits ADD COLUMN steps_json TEXT DEFAULT ''")
+    except Exception:
+        pass
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS settings (
@@ -5348,10 +5417,17 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         return
 
     if data == "usr_dep_manual_menu":
-        kb = colorize_markup(InlineKeyboardMarkup([
-            [InlineKeyboardButton("📱 bKash", callback_data="usr_dep_method_bKash"), InlineKeyboardButton("📱 Nagad", callback_data="usr_dep_method_Nagad")],
-            [InlineKeyboardButton("💎 Binance", callback_data="usr_dep_method_Binance")],
-        ]))
+        p_methods = [m for m in get_payment_methods() if m.get("is_active", True)]
+        pm_rows = []
+        row_buf = []
+        for pm in p_methods:
+            row_buf.append(InlineKeyboardButton(f"{pm.get('icon', '💳')} {pm.get('name', 'Method')}", callback_data=f"usr_dep_method_{pm.get('id')}"))
+            if len(row_buf) == 2:
+                pm_rows.append(row_buf)
+                row_buf = []
+        if row_buf:
+            pm_rows.append(row_buf)
+        kb = colorize_markup(InlineKeyboardMarkup(pm_rows))
         _, sdata_dm = get_user_state(user_id)
         dm_amt = float(sdata_dm.get("amount", 0) or 0)
         dm_txt = render_custom_bot_message(
@@ -5372,38 +5448,44 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
         return
 
     if data.startswith("usr_dep_method_"):
-        method = data.split("_")[3]
+        method_key = data[len("usr_dep_method_"):]
+        mobj = find_payment_method(method_key)
+        method = mobj.get("name", method_key) if mobj else method_key
+        num = mobj.get("account_number", "") if mobj else get_setting(f"{method.lower()}_number", "")
+        steps = (mobj.get("steps") if mobj else None) or [{"id": "trx_id", "type": "text", "label": "Transaction ID (TrxID) লিখে পাঠান:"}]
+
         state, sdata = get_user_state(user_id)
         amount = sdata.get("amount", 20.0)
-
-        num = ""
-        if method == "bKash":
-            num = get_setting("bkash_number")
-        elif method == "Nagad":
-            num = get_setting("nagad_number")
-        elif method == "Binance":
-            num = get_setting("binance_id")
-
         sdata["method"] = method
-        set_user_state(user_id, "WAITING_DEP_TRX", sdata)
+        sdata["method_id"] = mobj.get("id", method_key) if mobj else method_key
+        sdata["steps"] = steps
+        sdata["step_idx"] = 0
+        sdata["collected_steps"] = []
+        set_user_state(user_id, "WAITING_DEP_STEP", sdata)
 
+        step0_label = steps[0].get("label", "Transaction ID (TrxID) লিখে পাঠান:")
         default_instr = (
-            f"📱 <b>{method} পেমেন্ট নির্দেশিকা:</b>\n"
+            f"{mobj.get('icon', '📱') if mobj else '📱'} <b>{method} পেমেন্ট নির্দেশিকা:</b>\n"
             f"─────────────────────────────\n"
             f"💰 ডিপোজিট পরিমাণ: <b>{amount:.2f} BDT</b>\n"
             f"📌 পেমেন্ট নাম্বার / আইডি (ক্লিক করে কপি করুন):\n"
             f"<code>{num}</code>\n\n"
-            f"⚠️ <i>উপরের নাম্বারে <b>{amount:.2f} BDT</b> Send Money করার পর নিচে আপনার Transaction ID (TrxID) টি লিখে পাঠান:</i>"
+            f"📌 <b>ধাপ ১/{len(steps)}:</b> {html.escape(step0_label)}"
         )
-        text = render_custom_bot_message(
-            "deposit_instr",
-            default_instr,
-            method=method,
-            amount=f"{amount:.2f}",
-            number=num,
-            name=html.escape(query.from_user.full_name or ""),
-            shop_name=get_setting("shop_name", "CyberNest Market"),
-        )
+        custom_instr = (mobj.get("instruction_msg", "") if mobj else "").strip()
+        if custom_instr:
+            rendered = custom_instr.replace("{method}", str(method)).replace("{amount}", f"{amount:.2f}").replace("{number}", str(num)).replace("{name}", html.escape(query.from_user.full_name or ""))
+            text = f"{rendered}\n\n📌 <b>ধাপ ১/{len(steps)}:</b> {html.escape(step0_label)}"
+        else:
+            text = render_custom_bot_message(
+                "deposit_instr",
+                default_instr,
+                method=method,
+                amount=f"{amount:.2f}",
+                number=num,
+                name=html.escape(query.from_user.full_name or ""),
+                shop_name=get_setting("shop_name", "CyberNest Market"),
+            )
         if get_setting("msg_photo_deposit_instr", "").strip() or getattr(query.message, "photo", None):
             try:
                 await query.message.delete()
@@ -6103,12 +6185,133 @@ def _get_recent_orders_for_ticker() -> List[Dict[str, str]]:
 # ==============================================================================
 # BINANCE PAY AUTO-VERIFICATION GATEWAY (Read-Only API + Replay Protection)
 # ==============================================================================
+def _get_binance_creds():
+    ak = os.environ.get("BINANCE_API_KEY", "").strip() or get_setting("binance_api_key", "").strip()
+    sec = os.environ.get("BINANCE_API_SECRET", "").strip() or get_setting("binance_api_secret", "").strip()
+    return ak, sec
+
+
+def test_binance_api_connection() -> dict:
+    import hmac, hashlib, time, urllib.request, urllib.parse, urllib.error
+    api_key, api_secret = _get_binance_creds()
+    if not api_key or not api_secret:
+        return {"ok": False, "configured": False, "error": "BINANCE_API_KEY এবং BINANCE_API_SECRET সেট করা নেই।"}
+    try:
+        ts = int(time.time() * 1000)
+        query_str = urllib.parse.urlencode({"limit": 5, "timestamp": ts})
+        sig = hmac.new(api_secret.encode("utf-8"), query_str.encode("utf-8"), hashlib.sha256).hexdigest()
+        url = f"https://api.binance.com/sapi/v1/pay/transactions?{query_str}&signature={sig}"
+        req = urllib.request.Request(url, headers={"X-MBX-APIKEY": api_key, "User-Agent": "CyberNestBot/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if str(payload.get("code", "")) == "000000":
+            cnt = len(payload.get("data") or [])
+            return {"ok": True, "configured": True, "message": f"🟢 Binance Pay API Connected! (Recent transactions found: {cnt})"}
+        return {"ok": False, "configured": True, "error": f"Binance API error: {payload.get('message', 'Unknown')}"}
+    except urllib.error.HTTPError as he:
+        err_body = ""
+        try:
+            err_body = he.read().decode("utf-8", errors="ignore")[:180]
+        except Exception:
+            pass
+        return {"ok": False, "configured": True, "error": f"HTTP {he.code}: {err_body}"}
+    except Exception as ex:
+        return {"ok": False, "configured": True, "error": str(ex)[:150]}
+
+
+def get_payment_methods() -> list:
+    raw = get_setting("payment_methods_json", "").strip()
+    if raw:
+        try:
+            arr = json.loads(raw)
+            if isinstance(arr, list) and len(arr) > 0:
+                return arr
+        except Exception:
+            pass
+    bk_num = get_setting("bkash_number", "017xxxxxxxx")
+    ng_num = get_setting("nagad_number", "017xxxxxxxx")
+    bn_num = get_setting("binance_id", "Pay ID: 12345678")
+    return [
+        {
+            "id": "bkash",
+            "name": "bKash",
+            "icon": "📱",
+            "subtitle": "Send Money",
+            "color_grad": "linear-gradient(135deg,#e2136e,#b80d57)",
+            "account_number": bk_num,
+            "mode": "manual",
+            "is_active": True,
+            "method_prompt": "📱 bKash Send Money / Cash In",
+            "amount_prompt": "আপনি কত টাকা ডিপোজিট করতে চান তা লিখুন (সর্বনিম্ন ৳20):",
+            "instruction_msg": "📱 <b>{method} পেমেন্ট নির্দেশিকা:</b>\n─────────────────────────\n💰 ডিপোজিট পরিমাণ: <b>{amount} BDT</b>\n📌 পেমেন্ট নাম্বার (ক্লিক করে কপি করুন):\n<code>{number}</code>\n\n⚠️ <i>উপরের নাম্বারে {amount} BDT পাঠানোর পর নিচের ধাপগুলো সম্পন্ন করুন:</i>",
+            "success_msg": "✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>\nমেথড: <b>{method}</b> | পরিমাণ: <b>{amount} BDT</b>",
+            "steps": [
+                {"id": "trx_id", "type": "text", "label": "Transaction ID (TrxID) লিখে পাঠান:"}
+            ]
+        },
+        {
+            "id": "nagad",
+            "name": "Nagad",
+            "icon": "📱",
+            "subtitle": "Send Money",
+            "color_grad": "linear-gradient(135deg,#f7941d,#ed1c24)",
+            "account_number": ng_num,
+            "mode": "manual",
+            "is_active": True,
+            "method_prompt": "📱 Nagad Send Money",
+            "amount_prompt": "আপনি কত টাকা ডিপোজিট করতে চান তা লিখুন (সর্বনিম্ন ৳20):",
+            "instruction_msg": "📱 <b>{method} পেমেন্ট নির্দেশিকা:</b>\n─────────────────────────\n💰 ডিপোজিট পরিমাণ: <b>{amount} BDT</b>\n📌 পেমেন্ট নাম্বার (ক্লিক করে কপি করুন):\n<code>{number}</code>\n\n⚠️ <i>উপরের নাম্বারে {amount} BDT পাঠানোর পর নিচের ধাপগুলো সম্পন্ন করুন:</i>",
+            "success_msg": "✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>\nমেথড: <b>{method}</b> | পরিমাণ: <b>{amount} BDT</b>",
+            "steps": [
+                {"id": "trx_id", "type": "text", "label": "Transaction ID (TrxID) লিখে পাঠান:"}
+            ]
+        },
+        {
+            "id": "binance",
+            "name": "Binance",
+            "icon": "💎",
+            "subtitle": "Binance Pay (Auto)",
+            "color_grad": "linear-gradient(135deg,#f3ba2f,#d99a00)",
+            "account_number": bn_num,
+            "mode": "binance_auto",
+            "is_active": True,
+            "method_prompt": "💎 Binance Pay Instant Auto-Verify",
+            "amount_prompt": "আপনি কত টাকা (BDT সমপরিমাণ USDT) ডিপোজিট করতে চান লিখুন:",
+            "instruction_msg": "💎 <b>{method} পেমেন্ট নির্দেশিকা (Auto Verify):</b>\n─────────────────────────\n💰 ডিপোজিট পরিমাণ: <b>{amount} BDT</b>\n📌 Binance Pay ID / UID (ক্লিক করে কপি করুন):\n<code>{number}</code>\n\n⚡ <i>Binance Pay-তে USDT পাঠানোর পর আপনার Order ID / Transaction ID দিন—সাথে সাথে ব্যালেন্স যোগ হবে!</i>",
+            "success_msg": "✅ <b>Binance পেমেন্ট ভেরিফাইড!</b> ব্যালেন্স অটোমেটিক যোগ হয়েছে।",
+            "steps": [
+                {"id": "trx_id", "type": "text", "label": "Binance Pay Order ID / Transaction ID লিখে পাঠান:"}
+            ]
+        }
+    ]
+
+
+def save_payment_methods(methods: list):
+    set_setting("payment_methods_json", json.dumps(methods, ensure_ascii=False))
+    for m in methods:
+        mid = str(m.get("id", "")).lower()
+        num = str(m.get("account_number", "")).strip()
+        if mid == "bkash" and num:
+            set_setting("bkash_number", num)
+        elif mid == "nagad" and num:
+            set_setting("nagad_number", num)
+        elif mid == "binance" and num:
+            set_setting("binance_id", num)
+
+
+def find_payment_method(method_id_or_name: str) -> dict:
+    q = str(method_id_or_name or "").strip().lower()
+    for m in get_payment_methods():
+        if str(m.get("id", "")).strip().lower() == q or str(m.get("name", "")).strip().lower() == q:
+            return m
+    return {}
+
+
 def verify_binance_pay_tx(trx_input: str) -> dict:
     import hmac, hashlib, time, urllib.request, urllib.parse, urllib.error
-    api_key = os.environ.get("BINANCE_API_KEY", "").strip()
-    api_secret = os.environ.get("BINANCE_API_SECRET", "").strip()
+    api_key, api_secret = _get_binance_creds()
     if not api_key or not api_secret:
-        return {"configured": False, "ok": False, "error": "Binance API Key/Secret not configured in Render Env."}
+        return {"configured": False, "ok": False, "error": "Binance API Key/Secret Render Environment-এ সেট করা নেই!"}
     trx_clean = str(trx_input or "").strip()
     if not trx_clean:
         return {"configured": True, "ok": False, "error": "Please enter a valid Binance Pay Order ID / Transaction ID."}
@@ -8376,10 +8579,17 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             return
 
         set_user_state(user.id, "WAITING_DEP_TRX", {"amount": amt})
-        kb = colorize_markup(InlineKeyboardMarkup([
-            [InlineKeyboardButton("📱 bKash", callback_data="usr_dep_method_bKash"), InlineKeyboardButton("📱 Nagad", callback_data="usr_dep_method_Nagad")],
-            [InlineKeyboardButton("💎 Binance", callback_data="usr_dep_method_Binance")],
-        ]))
+        p_methods = [m for m in get_payment_methods() if m.get("is_active", True)]
+        pm_rows = []
+        row_buf = []
+        for pm in p_methods:
+            row_buf.append(InlineKeyboardButton(f"{pm.get('icon', '💳')} {pm.get('name', 'Method')}", callback_data=f"usr_dep_method_{pm.get('id')}"))
+            if len(row_buf) == 2:
+                pm_rows.append(row_buf)
+                row_buf = []
+        if row_buf:
+            pm_rows.append(row_buf)
+        kb = colorize_markup(InlineKeyboardMarkup(pm_rows))
         dm_wait_txt = render_custom_bot_message(
             "deposit_method",
             f"✅ আপনি <b>{amt:.2f} BDT</b> ডিপোজিট করতে চেয়েছেন।\n\nনিচের কোন মাধ্যমে সেন্ড মানি করবেন সিলেক্ট করুন:",
@@ -8393,6 +8603,109 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             dm_wait_txt,
             reply_markup=kb,
         )
+        return
+
+
+async def _finalize_bot_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE, user, sdata: dict):
+    method = sdata.get("method", "Manual")
+    method_id = sdata.get("method_id", method)
+    mobj = find_payment_method(method_id or method)
+    is_binance_auto = (mobj.get("mode") == "binance_auto") or (not mobj and str(method).strip().lower() == "binance")
+    amount = float(sdata.get("amount", 20.0) or 20.0)
+    collected = sdata.get("collected_steps", [])
+    txt_vals = [str(x.get("value", "")).strip() for x in collected if x.get("type") != "screenshot" and str(x.get("value", "")).strip()]
+    photos = [str(x.get("value", "")).strip() for x in collected if x.get("type") == "screenshot" and str(x.get("value", "")).strip()]
+    trx = " | ".join(txt_vals) if txt_vals else ("Screenshot Attached" if photos else "")
+
+    if is_binance_auto:
+        bres = process_binance_auto_deposit(user.id, trx, amount)
+        if bres.get("auto_approved"):
+            set_user_state(user.id, None)
+            bdt_val = bres["bdt_amount"]
+            u_amt = bres["usdt_amount"]
+            curr = bres["currency"]
+            ctx_id = bres["tx_id"]
+            add_notification(user.id, "✅ Binance Auto-Deposit Approved", f"+৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) credited automatically! TxID: {ctx_id}")
+            await update.message.reply_text(
+                f"✅ <b>Binance পেমেন্ট অটোমেটিক ভেরিফাইড!</b>\n\n"
+                f"💎 পরিমাণ: <b>{u_amt:.4f} {curr}</b>\n"
+                f"💰 ব্যালেন্সে যোগ হয়েছে: <b>৳{bdt_val:.2f} BDT</b>\n"
+                f"🔑 TxID: <code>{ctx_id}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            try:
+                await context.bot.send_message(
+                    chat_id=SUPER_ADMIN_ID,
+                    text=f"⚡ <b>Binance Auto-Deposit Credited!</b>\n👤 {html.escape(user.full_name)} (<code>{user.id}</code>)\n💎 {u_amt:.4f} {curr} (৳{bdt_val:.2f} BDT)\n🔑 TxID: <code>{ctx_id}</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
+            return
+        sdata["step_idx"] = max(0, len(sdata.get("steps", [])) - 1)
+        if sdata.get("collected_steps"):
+            sdata["collected_steps"] = sdata["collected_steps"][:-1]
+        set_user_state(user.id, "WAITING_DEP_STEP", sdata)
+        await update.message.reply_text(
+            f"❌ <b>ভেরিফিকেশন ব্যর্থ হয়েছে:</b> {html.escape(bres.get('error', 'Invalid ID'))}\n\n"
+            f"সঠিক Binance Pay Order ID / Transaction ID আবার পাঠান (বা Cancel করতে /start দিন):",
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
+    conn = get_db()
+    c = conn.cursor()
+    c.execute(
+        "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at, steps_json) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+        (user.id, method, amount, trx, now_str, json.dumps(collected, ensure_ascii=False)),
+    )
+    dep_id = c.lastrowid
+    conn.commit()
+    conn.close()
+    set_user_state(user.id, None)
+    add_notification(user.id, "💳 Deposit Submitted", f"{method} {amount:.2f} BDT (TrxID: {trx}) is pending approval.")
+
+    custom_succ = (mobj.get("success_msg", "") if mobj else "").strip()
+    if custom_succ:
+        succ_txt = custom_succ.replace("{method}", str(method)).replace("{amount}", f"{amount:.2f}").replace("{trx}", html.escape(trx))
+    else:
+        succ_txt = f"✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>\n\n💳 মেথড: <b>{html.escape(method)}</b>\n💰 পরিমাণ: <b>{amount:.2f} BDT</b>\n🔢 TrxID: <code>{html.escape(trx)}</code>"
+    await update.message.reply_text(succ_txt, parse_mode=ParseMode.HTML)
+
+    adm_kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("✅ Approve", callback_data=f"adm_dep_approve_{dep_id}"), InlineKeyboardButton("❌ Reject", callback_data=f"adm_dep_reject_{dep_id}")]]))
+    step_lines = "\n".join([f"• <b>{html.escape(x.get('label',''))}:</b> <code>{html.escape('[Screenshot]' if x.get('type')=='screenshot' else str(x.get('value','')))}</code>" for x in collected])
+    adm_cap = f"🔔 <b>নতুন ডিপোজিট রিকোয়েস্ট</b>\n👤 {html.escape(user.full_name)} (<code>{user.id}</code>)\n📱 {html.escape(method)} | 💰 {amount:.2f} BDT\n🔢 TrxID: <code>{html.escape(trx)}</code>" + (f"\n\n{step_lines}" if step_lines else "")
+    try:
+        if photos:
+            sent_dep = await context.bot.send_photo(chat_id=SUPER_ADMIN_ID, photo=photos[0], caption=adm_cap[:1020], parse_mode=ParseMode.HTML, reply_markup=adm_kb)
+        else:
+            sent_dep = await context.bot.send_message(chat_id=SUPER_ADMIN_ID, text=adm_cap, parse_mode=ParseMode.HTML, reply_markup=adm_kb)
+        _cd = get_db()
+        _cd.cursor().execute("UPDATE deposits SET admin_msg_id = ? WHERE id = ?", (sent_dep.message_id, dep_id))
+        _cd.commit()
+        _cd.close()
+    except Exception:
+        pass
+
+    if state == "WAITING_DEP_STEP":
+        steps = sdata.get("steps") or [{"type": "text", "label": "Transaction ID (TrxID):"}]
+        idx = int(sdata.get("step_idx", 0) or 0)
+        cur_step = steps[idx] if idx < len(steps) else {"type": "text", "label": "Input"}
+        if cur_step.get("type") == "screenshot":
+            await update.message.reply_text(f"📸 অনুগ্রহ করে ছবি/স্ক্রিনশট পাঠান:\n<b>{html.escape(cur_step.get('label', 'Screenshot'))}</b>", parse_mode=ParseMode.HTML)
+            return
+        collected = list(sdata.get("collected_steps") or [])
+        collected.append({"type": "text", "label": cur_step.get("label", "Info"), "value": text})
+        sdata["collected_steps"] = collected
+        if idx + 1 < len(steps):
+            sdata["step_idx"] = idx + 1
+            set_user_state(user.id, "WAITING_DEP_STEP", sdata)
+            nxt = steps[idx + 1]
+            ico = "📸" if nxt.get("type") == "screenshot" else "✍️"
+            await update.message.reply_text(f"{ico} <b>ধাপ {idx + 2}/{len(steps)}:</b> {html.escape(nxt.get('label', ''))}", parse_mode=ParseMode.HTML)
+            return
+        await _finalize_bot_deposit(update, context, user, sdata)
         return
 
     if state == "WAITING_DEP_TRX":
@@ -9406,6 +9719,23 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
 async def photo_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     state, sdata = get_user_state(user.id)
+    if state == "WAITING_DEP_STEP":
+        photo_file_id = update.message.photo[-1].file_id
+        steps = sdata.get("steps") or []
+        idx = int(sdata.get("step_idx", 0) or 0)
+        cur_step = steps[idx] if idx < len(steps) else {"type": "screenshot", "label": "Screenshot"}
+        collected = list(sdata.get("collected_steps") or [])
+        collected.append({"type": "screenshot", "label": cur_step.get("label", "Screenshot"), "value": photo_file_id})
+        sdata["collected_steps"] = collected
+        if idx + 1 < len(steps):
+            sdata["step_idx"] = idx + 1
+            set_user_state(user.id, "WAITING_DEP_STEP", sdata)
+            nxt = steps[idx + 1]
+            ico = "📸" if nxt.get("type") == "screenshot" else "✍️"
+            await update.message.reply_text(f"{ico} <b>ধাপ {idx + 2}/{len(steps)}:</b> {html.escape(nxt.get('label', ''))}", parse_mode=ParseMode.HTML)
+            return
+        await _finalize_bot_deposit(update, context, user, sdata)
+        return
     if state == "WAITING_WARRANTY_CLAIM":
         photo_file_id = update.message.photo[-1].file_id
         caption = (update.message.caption or "Screenshot attached").strip()
