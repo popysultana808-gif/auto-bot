@@ -2281,7 +2281,42 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 amount = float(body.get("amount", 0))
                 trx_id = str(body.get("trx_id", "")).strip()
                 min_dep = float(get_setting("min_deposit_manual", "20.0"))
-                if amount < min_dep or not trx_id:
+                if not trx_id:
+                    return self._send_json({"ok": False, "error": "Valid TrxID / Order ID is required."})
+                if method.strip().lower() == "binance":
+                    bres = process_binance_auto_deposit(uid, trx_id, amount)
+                    if bres.get("auto_approved"):
+                        bdt_val = bres["bdt_amount"]
+                        u_amt = bres["usdt_amount"]
+                        curr = bres["currency"]
+                        ctx_id = bres["tx_id"]
+                        add_notification(uid, "✅ Binance Auto-Deposit Approved", f"+৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) credited automatically! TxID: {ctx_id}")
+                        if _GLOBAL_EVENT_LOOP and _GLOBAL_BOT_APP:
+                            async def _send_auto_b_alert():
+                                try:
+                                    await _GLOBAL_BOT_APP.bot.send_message(
+                                        chat_id=SUPER_ADMIN_ID,
+                                        text=(
+                                            f"⚡ <b>Binance Auto-Deposit Credited!</b>\n"
+                                            f"👤 User: {tg_u.get('first_name', 'User')} (<code>{uid}</code>)\n"
+                                            f"💎 Paid: <b>{u_amt:.4f} {curr}</b> (৳{bdt_val:.2f} BDT)\n"
+                                            f"🔑 TxID: <code>{ctx_id}</code>"
+                                        ),
+                                        parse_mode=ParseMode.HTML,
+                                    )
+                                except Exception:
+                                    pass
+                            asyncio.run_coroutine_threadsafe(_send_auto_b_alert(), _GLOBAL_EVENT_LOOP)
+                        return self._send_json({
+                            "ok": True,
+                            "auto_approved": True,
+                            "bdt_amount": bdt_val,
+                            "usdt_amount": u_amt,
+                            "message": f"✅ Binance পেমেন্ট ভেরিফাইড! ৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) আপনার ব্যালেন্সে যোগ হয়েছে।"
+                        })
+                    elif not bres.get("fallback_manual"):
+                        return self._send_json({"ok": False, "error": bres.get("error", "Binance verification failed.")})
+                if amount < min_dep:
                     return self._send_json({"ok": False, "error": f"Minimum deposit is ৳{min_dep:.0f} BDT and valid TrxID is required."})
                 conn = get_db()
                 c = conn.cursor()
@@ -2712,14 +2747,21 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                         set_setting("flash_sale_json", json.dumps(body.get("flash_sale", {}), ensure_ascii=False))
                     elif act == "save_badges":
                         pid_b = str(body.get("product_id", "")).strip()
-                        bf = str(body.get("badge_fast", "⚡ Instant / Fast Delivery")).strip()
-                        bv = str(body.get("badge_verified", "✅ 100% Verified")).strip()
+                        blist = body.get("badges")
+                        if isinstance(blist, list):
+                            blist = [str(x).strip() for x in blist if str(x).strip()]
+                        else:
+                            blist = []
+                        bf = str(body.get("badge_fast", blist[0] if len(blist) > 0 else "⚡ Instant / Fast Delivery")).strip()
+                        bv = str(body.get("badge_verified", blist[1] if len(blist) > 1 else "✅ 100% Verified")).strip()
+                        if not blist:
+                            blist = [x for x in (bf, bv) if x]
                         if pid_b and pid_b != "0":
                             try:
                                 bmap = json.loads(get_setting("prod_badges_map_json", "{}"))
                             except Exception:
                                 bmap = {}
-                            bmap[pid_b] = {"fast": bf, "verified": bv}
+                            bmap[pid_b] = {"fast": bf, "verified": bv, "list": blist}
                             set_setting("prod_badges_map_json", json.dumps(bmap, ensure_ascii=False))
                         else:
                             set_setting("badge_fast_text", bf)
@@ -2937,6 +2979,20 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                         bid = int(body.get("banner_id", 0))
                         c.execute("UPDATE ad_banners SET is_active = CASE WHEN COALESCE(is_active,1)=1 THEN 0 ELSE 1 END WHERE id = ?", (bid,))
                         conn.commit()
+                    elif action == "move":
+                        bid = int(body.get("banner_id", 0))
+                        direction = str(body.get("direction", "up")).lower()
+                        c.execute("SELECT id FROM ad_banners ORDER BY position ASC, id DESC")
+                        ids = [r["id"] for r in c.fetchall()]
+                        if bid in ids:
+                            idx = ids.index(bid)
+                            if direction == "up" and idx > 0:
+                                ids[idx], ids[idx - 1] = ids[idx - 1], ids[idx]
+                            elif direction == "down" and idx < len(ids) - 1:
+                                ids[idx], ids[idx + 1] = ids[idx + 1], ids[idx]
+                            for pos_i, b_id in enumerate(ids):
+                                c.execute("UPDATE ad_banners SET position = ? WHERE id = ?", (pos_i, b_id))
+                            conn.commit()
                     c.execute("SELECT * FROM ad_banners ORDER BY position ASC, id DESC")
                     blist = [dict(r) for r in c.fetchall()]
                     conn.close()
@@ -6043,6 +6099,115 @@ def _get_recent_orders_for_ticker() -> List[Dict[str, str]]:
     except Exception:
         return []
 
+
+# ==============================================================================
+# BINANCE PAY AUTO-VERIFICATION GATEWAY (Read-Only API + Replay Protection)
+# ==============================================================================
+def verify_binance_pay_tx(trx_input: str) -> dict:
+    import hmac, hashlib, time, urllib.request, urllib.parse, urllib.error
+    api_key = os.environ.get("BINANCE_API_KEY", "").strip()
+    api_secret = os.environ.get("BINANCE_API_SECRET", "").strip()
+    if not api_key or not api_secret:
+        return {"configured": False, "ok": False, "error": "Binance API Key/Secret not configured in Render Env."}
+    trx_clean = str(trx_input or "").strip()
+    if not trx_clean:
+        return {"configured": True, "ok": False, "error": "Please enter a valid Binance Pay Order ID / Transaction ID."}
+    try:
+        ts = int(time.time() * 1000)
+        start_ts = ts - (7 * 24 * 3600 * 1000)
+        params = {"limit": 100, "startTime": start_ts, "timestamp": ts}
+        query_str = urllib.parse.urlencode(params)
+        sig = hmac.new(api_secret.encode("utf-8"), query_str.encode("utf-8"), hashlib.sha256).hexdigest()
+        url = f"https://api.binance.com/sapi/v1/pay/transactions?{query_str}&signature={sig}"
+        req = urllib.request.Request(url, headers={"X-MBX-APIKEY": api_key, "User-Agent": "CyberNestBot/1.0"})
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if str(payload.get("code", "")) != "000000":
+            return {"configured": True, "ok": False, "error": f"Binance API error: {payload.get('message', 'Unknown error')}"}
+        txs = payload.get("data") or []
+        t_low = trx_clean.lower()
+        matched = None
+        for item in txs:
+            tid = str(item.get("transactionId", "")).strip()
+            oid = str(item.get("orderId", "")).strip()
+            if (tid and tid.lower() == t_low) or (oid and oid.lower() == t_low):
+                matched = item
+                break
+        if not matched:
+            return {"configured": True, "ok": False, "error": "এই Order ID / Transaction ID গত ৭ দিনের Binance Pay লেনদেনে পাওয়া যায়নি।"}
+        amt = float(matched.get("amount", 0) or 0)
+        curr = str(matched.get("currency", "")).upper().strip()
+        if amt <= 0:
+            return {"configured": True, "ok": False, "error": "এটি ইনকামিং (Received) পেমেন্ট নয়।"}
+        if curr not in ("USDT", "USDC", "FDUSD", "BUSD"):
+            return {"configured": True, "ok": False, "error": f"শুধুমাত্র USDT/Stablecoin গ্রহণযোগ্য (পাওয়া গেছে: {curr})।"}
+        canonical_tx = str(matched.get("transactionId") or matched.get("orderId") or trx_clean).strip()
+        return {"configured": True, "ok": True, "tx_id": canonical_tx, "usdt_amount": amt, "currency": curr, "raw": matched}
+    except urllib.error.HTTPError as he:
+        err_body = ""
+        try:
+            err_body = he.read().decode("utf-8", errors="ignore")[:180]
+        except Exception:
+            pass
+        return {"configured": True, "ok": False, "error": f"Binance API HTTP {he.code}: {err_body or 'Check API permissions (Enable Reading).'}"}
+    except Exception as ex:
+        return {"configured": True, "ok": False, "error": f"Binance verification error: {str(ex)[:120]}"}
+
+
+def process_binance_auto_deposit(user_id: int, trx_input: str, expected_bdt: float = 0.0) -> dict:
+    trx_clean = str(trx_input or "").strip()
+    if not trx_clean:
+        return {"ok": False, "fallback_manual": False, "error": "Valid Order ID / Transaction ID দিন।"}
+    conn = get_db()
+    c = conn.cursor()
+    c.execute("SELECT id FROM deposits WHERE LOWER(TRIM(trx_id)) = LOWER(?) AND status = 'approved'", (trx_clean,))
+    if c.fetchone():
+        conn.close()
+        return {"ok": False, "fallback_manual": False, "already_used": True, "error": "এই Order ID / Transaction ID ইতিমধ্যেই ব্যবহার করা হয়েছে!"}
+    conn.close()
+
+    vres = verify_binance_pay_tx(trx_clean)
+    if not vres.get("configured"):
+        return {"ok": False, "fallback_manual": True}
+    if not vres.get("ok"):
+        return {"ok": False, "fallback_manual": False, "error": vres.get("error", "Verification failed")}
+
+    canonical_tx = vres["tx_id"]
+    usdt_amt = float(vres["usdt_amount"])
+    curr = vres["currency"]
+    usdt_rate = float(get_setting("usdt_rate", "125.0") or 125.0)
+    bdt_amt = round(usdt_amt * usdt_rate, 2)
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
+
+    conn = get_db()
+    c = conn.cursor()
+    c.execute(
+        "SELECT id FROM deposits WHERE (LOWER(TRIM(trx_id)) = LOWER(?) OR LOWER(TRIM(trx_id)) = LOWER(?)) AND status = 'approved'",
+        (trx_clean, canonical_tx),
+    )
+    if c.fetchone():
+        conn.close()
+        return {"ok": False, "fallback_manual": False, "already_used": True, "error": "এই Order ID / Transaction ID ইতিমধ্যেই ব্যবহার করা হয়েছে!"}
+
+    c.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (bdt_amt, user_id))
+    c.execute(
+        "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at) VALUES (?, 'Binance (Auto)', ?, ?, 'approved', ?)",
+        (user_id, bdt_amt, canonical_tx, now_str),
+    )
+    dep_id = c.lastrowid
+    conn.commit()
+    conn.close()
+    return {
+        "ok": True,
+        "auto_approved": True,
+        "dep_id": dep_id,
+        "tx_id": canonical_tx,
+        "usdt_amount": usdt_amt,
+        "currency": curr,
+        "bdt_amount": bdt_amt,
+    }
+
+
 def get_studio_config() -> Dict[str, Any]:
     def _j(k, d):
         raw = get_setting(k, "")
@@ -8234,6 +8399,38 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         trx = text
         method = sdata.get("method", "Manual")
         amount = sdata.get("amount", 20.0)
+        if str(method).strip().lower() == "binance":
+            bres = process_binance_auto_deposit(user.id, trx, amount)
+            if bres.get("auto_approved"):
+                set_user_state(user.id, None)
+                bdt_val = bres["bdt_amount"]
+                u_amt = bres["usdt_amount"]
+                curr = bres["currency"]
+                ctx_id = bres["tx_id"]
+                add_notification(user.id, "✅ Binance Auto-Deposit Approved", f"+৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) credited automatically! TxID: {ctx_id}")
+                await update.message.reply_text(
+                    f"✅ <b>Binance পেমেন্ট অটোমেটিক ভেরিফাইড!</b>\n\n"
+                    f"💎 পরিমাণ: <b>{u_amt:.4f} {curr}</b>\n"
+                    f"💰 ব্যালেন্সে যোগ হয়েছে: <b>৳{bdt_val:.2f} BDT</b>\n"
+                    f"🔑 TxID: <code>{ctx_id}</code>",
+                    parse_mode=ParseMode.HTML,
+                )
+                try:
+                    await context.bot.send_message(
+                        chat_id=SUPER_ADMIN_ID,
+                        text=f"⚡ <b>Binance Auto-Deposit Credited!</b>\n👤 {user.full_name} (<code>{user.id}</code>)\n💎 {u_amt:.4f} {curr} (৳{bdt_val:.2f} BDT)\n🔑 TxID: <code>{ctx_id}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
+                return
+            elif not bres.get("fallback_manual"):
+                await update.message.reply_text(
+                    f"❌ <b>ভেরিফিকেশন ব্যর্থ হয়েছে:</b> {bres.get('error', 'Invalid ID')}\n\n"
+                    f"সঠিক Binance Pay Order ID / Transaction ID আবার পাঠান (বা Cancel করতে /start দিন):",
+                    parse_mode=ParseMode.HTML,
+                )
+                return
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
 
         conn = get_db()
