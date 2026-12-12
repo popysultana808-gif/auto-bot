@@ -1839,6 +1839,10 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                     "pending_referral_tk": float(db_u.get("pending_referral_tk", 0.0) or 0.0),
                     "language": db_u.get("language", "EN") or "EN",
                     "is_admin": is_admin(uid),
+                    "is_super_admin": is_super_admin(uid),
+                    "admin_permissions": get_admin_permissions(uid),
+                    "is_banned": is_user_banned(uid),
+                    "ban_reason": get_user_ban_reason(uid),
                     "total_orders": ostat["cnt"],
                     "total_spent": float(ostat["spent"] or 0.0),
                     "cancelled_orders": cancelled_cnt,
@@ -1945,7 +1949,7 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
             c.execute("SELECT o.*, u.name as user_name, u.username as user_username FROM orders o LEFT JOIN users u ON o.user_id = u.user_id WHERE o.status = 'pending_delivery' ORDER BY o.id DESC")
             p_ords = [dict(r) for r in c.fetchall()]
 
-            c.execute("SELECT user_id, name, username, balance_bdt, joined_date, referred_by FROM users ORDER BY user_id DESC LIMIT 60")
+            c.execute("SELECT user_id, name, username, balance_bdt, joined_date, referred_by, COALESCE(is_admin, 0) as is_admin, COALESCE(is_banned, 0) as is_banned, COALESCE(ban_reason, '') as ban_reason, COALESCE(admin_permissions, '{}') as admin_permissions FROM users ORDER BY user_id DESC LIMIT 80")
             users_list = [dict(r) for r in c.fetchall()]
 
             c.execute("SELECT code, discount_pct, is_active, COALESCE(product_id, 0) as product_id, COALESCE(product_name, 'All Products') as product_name FROM coupons ORDER BY code ASC")
@@ -1974,6 +1978,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 "pending_deposits": p_deps,
                 "pending_orders": p_ords,
                 "users": users_list,
+                "is_super_admin": is_super_admin(uid),
+                "admin_permissions": get_admin_permissions(uid),
                 "coupons": coupons_list,
                 "force_joins": force_joins_list,
                 "banners": banners_list,
@@ -2112,6 +2118,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "claim_id": claim_id, "message": "✅ আপনার ওয়ারেন্টি ক্লেইম সফলভাবে এডমিনের কাছে পাঠানো হয়েছে!"})
 
             if path == "/api/cart/checkout":
+                if is_user_banned(uid):
+                    return self._send_json({"ok": False, "error": "🚫 আপনার অ্যাকাউন্টটি ব্যান করা হয়েছে। আপনি বর্তমানে অর্ডার করতে পারবেন না।"}, 403)
                 raw_items = body.get("items") or []
                 cart_items = [{"product_id": int(x.get("product_id", 0)), "quantity": max(1, int(x.get("quantity", 1)))} for x in raw_items if int(x.get("product_id", 0)) > 0]
                 if not cart_items:
@@ -2279,6 +2287,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "message": "🧾 অফিশিয়াল PDF রিসিট আপনার টেলিগ্রাম ইনবক্সে পাঠানো হয়েছে!"})
 
             if path == "/api/deposit":
+                if is_user_banned(uid):
+                    return self._send_json({"ok": False, "error": "🚫 আপনার অ্যাকাউন্টটি ব্যান করা হয়েছে। আপনি বর্তমানে ডিপোজিট করতে পারবেন না।"}, 403)
                 method_id = str(body.get("method_id", "")).strip()
                 method = str(body.get("method", "bKash")).strip()
                 mobj = find_payment_method(method_id or method)
@@ -2305,16 +2315,20 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                         if _GLOBAL_EVENT_LOOP and _GLOBAL_BOT_APP:
                             async def _send_auto_b_alert():
                                 try:
-                                    await _GLOBAL_BOT_APP.bot.send_message(
-                                        chat_id=SUPER_ADMIN_ID,
-                                        text=(
-                                            f"⚡ <b>Binance Auto-Deposit Credited!</b>\n"
-                                            f"👤 User: {tg_u.get('first_name', 'User')} (<code>{uid}</code>)\n"
-                                            f"💎 Paid: <b>{u_amt:.4f} {curr}</b> (৳{bdt_val:.2f} BDT)\n"
-                                            f"🔑 TxID: <code>{ctx_id}</code>"
-                                        ),
-                                        parse_mode=ParseMode.HTML,
-                                    )
+                                    for _adm_id in get_deposit_notify_admins():
+                                        try:
+                                            await _GLOBAL_BOT_APP.bot.send_message(
+                                                chat_id=_adm_id,
+                                                text=(
+                                                    f"⚡ <b>Binance Auto-Deposit Credited!</b>\n"
+                                                    f"👤 User: {tg_u.get('first_name', 'User')} (<code>{uid}</code>)\n"
+                                                    f"💎 Paid: <b>{u_amt:.4f} {curr}</b> (৳{bdt_val:.2f} BDT)\n"
+                                                    f"🔑 TxID: <code>{ctx_id}</code>"
+                                                ),
+                                                parse_mode=ParseMode.HTML,
+                                            )
+                                        except Exception:
+                                            pass
                                 except Exception:
                                     pass
                             asyncio.run_coroutine_threadsafe(_send_auto_b_alert(), _GLOBAL_EVENT_LOOP)
@@ -2368,24 +2382,32 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                         )
                         try:
                             sent = None
+                            img_bytes = None
                             if b64_screenshots:
                                 import base64
                                 raw_b64 = b64_screenshots[0][1].split(",", 1)[-1]
                                 img_bytes = base64.b64decode(raw_b64)
-                                sent = await _GLOBAL_BOT_APP.bot.send_photo(
-                                    chat_id=SUPER_ADMIN_ID,
-                                    photo=io.BytesIO(img_bytes),
-                                    caption=caption_txt[:1020],
-                                    parse_mode=ParseMode.HTML,
-                                    reply_markup=kb,
-                                )
-                            else:
-                                sent = await _GLOBAL_BOT_APP.bot.send_message(
-                                    chat_id=SUPER_ADMIN_ID,
-                                    text=caption_txt,
-                                    parse_mode=ParseMode.HTML,
-                                    reply_markup=kb,
-                                )
+                            for _adm_id in get_deposit_notify_admins():
+                                try:
+                                    if img_bytes:
+                                        _sd = await _GLOBAL_BOT_APP.bot.send_photo(
+                                            chat_id=_adm_id,
+                                            photo=io.BytesIO(img_bytes),
+                                            caption=caption_txt[:1020],
+                                            parse_mode=ParseMode.HTML,
+                                            reply_markup=kb,
+                                        )
+                                    else:
+                                        _sd = await _GLOBAL_BOT_APP.bot.send_message(
+                                            chat_id=_adm_id,
+                                            text=caption_txt,
+                                            parse_mode=ParseMode.HTML,
+                                            reply_markup=kb,
+                                        )
+                                    if _adm_id == SUPER_ADMIN_ID:
+                                        sent = _sd
+                                except Exception:
+                                    pass
                             if sent:
                                 _c2 = get_db()
                                 _c2.cursor().execute("UPDATE deposits SET admin_msg_id = ? WHERE id = ?", (sent.message_id, dep_id))
@@ -2397,6 +2419,8 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": True, "message": (mobj.get("success_msg") if mobj else "") or "✅ Deposit request submitted!"})
 
             if path == "/api/order":
+                if is_user_banned(uid):
+                    return self._send_json({"ok": False, "error": "🚫 আপনার অ্যাকাউন্টটি ব্যান করা হয়েছে। আপনি বর্তমানে অর্ডার করতে পারবেন না।"}, 403)
                 pid = int(body.get("product_id", 0))
                 qty = max(1, int(body.get("quantity", 1)))
                 coupon = str(body.get("coupon", "")).strip().upper()
@@ -2645,8 +2669,65 @@ class HealthCheckHandler(BaseHTTPRequestHandler):
             if path.startswith("/api/admin/"):
                 if not is_admin(uid):
                     return self._send_json({"ok": False, "error": "Forbidden"}, 403)
+                _perm_map = {
+                    "/api/admin/deposit_action": "approve_deposits",
+                    "/api/admin/deliver_order": "manage_orders",
+                    "/api/admin/refund_order": "manage_orders",
+                    "/api/admin/add_stock": "manage_stock",
+                    "/api/admin/product_update": "manage_catalog",
+                    "/api/admin/catalog_manage": "manage_catalog",
+                    "/api/admin/brand_photo": "manage_catalog",
+                    "/api/admin/user_balance": "manage_users",
+                    "/api/admin/user_manage": "manage_users",
+                }
+                _req_perm = _perm_map.get(path, "manage_settings")
+                if path == "/api/admin/user_manage" and str(body.get("action", "")) in ("toggle_admin", "set_permissions"):
+                    if not is_super_admin(uid):
+                        return self._send_json({"ok": False, "error": "Only Super Admin can manage admin roles."}, 403)
+                elif not has_admin_perm(uid, _req_perm):
+                    return self._send_json({"ok": False, "error": f"Permission denied ({_req_perm})"}, 403)
                 conn = get_db()
                 c = conn.cursor()
+
+                if path == "/api/admin/user_manage":
+                    target_uid = int(body.get("user_id", 0) or 0)
+                    action = str(body.get("action", "")).strip()
+                    if not target_uid or target_uid == SUPER_ADMIN_ID:
+                        conn.close()
+                        return self._send_json({"ok": False, "error": "Invalid target user"})
+                    if action == "toggle_ban":
+                        c.execute("SELECT COALESCE(is_banned, 0) as ib FROM users WHERE user_id = ?", (target_uid,))
+                        r = c.fetchone()
+                        if not r:
+                            conn.close()
+                            return self._send_json({"ok": False, "error": "User not found"})
+                        new_ban = 0 if int(r["ib"] or 0) == 1 else 1
+                        reason = str(body.get("reason", "")).strip() if new_ban == 1 else ""
+                        c.execute("UPDATE users SET is_banned = ?, ban_reason = ? WHERE user_id = ?", (new_ban, reason, target_uid))
+                        conn.commit()
+                        conn.close()
+                        return self._send_json({"ok": True, "is_banned": bool(new_ban)})
+                    if action == "toggle_admin":
+                        c.execute("SELECT COALESCE(is_admin, 0) as ia FROM users WHERE user_id = ?", (target_uid,))
+                        r = c.fetchone()
+                        if not r:
+                            conn.close()
+                            return self._send_json({"ok": False, "error": "User not found"})
+                        new_adm = 0 if int(r["ia"] or 0) == 1 else 1
+                        c.execute("UPDATE users SET is_admin = ?, admin_permissions = COALESCE(NULLIF(admin_permissions, ''), ?) WHERE user_id = ?",
+                                  (new_adm, json.dumps(DEFAULT_DELEGATED_PERMS), target_uid))
+                        conn.commit()
+                        conn.close()
+                        return self._send_json({"ok": True, "is_admin": bool(new_adm)})
+                    if action == "set_permissions":
+                        perms_in = body.get("permissions") or {}
+                        clean_p = {k: bool(perms_in.get(k, False)) for k, _ in ADMIN_PERM_KEYS}
+                        c.execute("UPDATE users SET admin_permissions = ? WHERE user_id = ?", (json.dumps(clean_p), target_uid))
+                        conn.commit()
+                        conn.close()
+                        return self._send_json({"ok": True, "permissions": clean_p})
+                    conn.close()
+                    return self._send_json({"ok": False, "error": "Unknown action"})
 
                 if path == "/api/admin/tools/fb_live":
                     raw_uids = str(body.get("uids", "")).strip()
@@ -3677,7 +3758,10 @@ def init_db():
         referred_by BIGINT DEFAULT NULL,
         referral_earnings REAL DEFAULT 0.0,
         pending_referral_tk REAL DEFAULT 0.0,
-        language TEXT DEFAULT 'EN'
+        language TEXT DEFAULT 'EN',
+        is_banned INTEGER DEFAULT 0,
+        ban_reason TEXT DEFAULT '',
+        admin_permissions TEXT DEFAULT '{}'
     )
     """)
 
@@ -3879,6 +3963,9 @@ def init_db():
             cursor.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS discount_pct REAL DEFAULT 0.0")
             cursor.execute("ALTER TABLE products ADD COLUMN IF NOT EXISTS discount_end_ts BIGINT DEFAULT 0")
             cursor.execute("ALTER TABLE orders ADD COLUMN IF NOT EXISTS created_ts BIGINT DEFAULT 0")
+            cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS is_banned INTEGER DEFAULT 0")
+            cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS ban_reason TEXT DEFAULT ''")
+            cursor.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS admin_permissions TEXT DEFAULT '{}'")
         except Exception as e:
             logger.warning(f"Postgres column check notice: {e}")
     else:
@@ -3902,6 +3989,9 @@ def init_db():
             "ALTER TABLE coupons ADD COLUMN product_name TEXT DEFAULT 'All Products'",
         "ALTER TABLE products ADD COLUMN receipt_mode TEXT DEFAULT 'pdf'",
         "ALTER TABLE products ADD COLUMN warranty_minutes INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN is_banned INTEGER DEFAULT 0",
+        "ALTER TABLE users ADD COLUMN ban_reason TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN admin_permissions TEXT DEFAULT '{}'",
         "ALTER TABLE products ADD COLUMN discount_pct REAL DEFAULT 0.0",
         "ALTER TABLE products ADD COLUMN discount_end_ts BIGINT DEFAULT 0",
         "ALTER TABLE orders ADD COLUMN created_ts BIGINT DEFAULT 0",
@@ -4161,8 +4251,127 @@ def get_user_state(user_id: int):
         return row["current_state"], data
     return None, {}
 
+ADMIN_PERM_KEYS = [
+    ("approve_deposits", "💳 Deposit Approve & Notify"),
+    ("manage_orders", "🛡️ Orders (View / Deliver / Refund)"),
+    ("manage_stock", "📥 Add / Manage Stock"),
+    ("manage_catalog", "🏷️ Catalog / Prices / Msgs"),
+    ("manage_users", "👥 Users / Balance / Ban"),
+    ("manage_settings", "⚙️ Settings / Banners / Tools"),
+]
+
+DEFAULT_DELEGATED_PERMS = {
+    "approve_deposits": False,
+    "manage_orders": True,
+    "manage_stock": True,
+    "manage_catalog": False,
+    "manage_users": False,
+    "manage_settings": False,
+}
+
+def is_super_admin(user_id: int) -> bool:
+    try:
+        return int(user_id) == SUPER_ADMIN_ID
+    except Exception:
+        return False
+
+def is_user_banned(user_id: int) -> bool:
+    if is_super_admin(user_id):
+        return False
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COALESCE(is_banned, 0) as ib FROM users WHERE user_id = ?", (int(user_id),))
+        row = c.fetchone()
+        conn.close()
+        return bool(row and int(row["ib"] or 0) == 1)
+    except Exception:
+        return False
+
+def get_user_ban_reason(user_id: int) -> str:
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT ban_reason FROM users WHERE user_id = ?", (int(user_id),))
+        row = c.fetchone()
+        conn.close()
+        return str((row["ban_reason"] if row else "") or "").strip()
+    except Exception:
+        return ""
+
+def get_ban_notice_text(user_id: int) -> str:
+    reason = get_user_ban_reason(user_id)
+    r_line = f"\n📌 কারণ: <i>{html.escape(reason)}</i>" if reason else ""
+    return (
+        f"🚫 <b>আপনার অ্যাকাউন্টটি ব্যান করা হয়েছে!</b>{r_line}\n"
+        f"আপনি বর্তমানে বট বা মিনি অ্যাপ থেকে কোনো প্রোডাক্ট কিনতে বা ডিপোজিট করতে পারবেন না।\n"
+        f"সাহায্যের জন্য এডমিনের সাথে যোগাযোগ করুন।"
+    )
+
 def is_admin(user_id: int) -> bool:
-    return int(user_id) == SUPER_ADMIN_ID
+    if is_super_admin(user_id):
+        return True
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COALESCE(is_admin, 0) as ia, COALESCE(is_banned, 0) as ib FROM users WHERE user_id = ?", (int(user_id),))
+        row = c.fetchone()
+        conn.close()
+        return bool(row and int(row["ia"] or 0) == 1 and int(row["ib"] or 0) == 0)
+    except Exception:
+        return False
+
+def get_admin_permissions(user_id: int) -> dict:
+    if is_super_admin(user_id):
+        return {k: True for k, _ in ADMIN_PERM_KEYS}
+    perms = dict(DEFAULT_DELEGATED_PERMS)
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COALESCE(is_admin, 0) as ia, COALESCE(is_banned, 0) as ib, admin_permissions FROM users WHERE user_id = ?", (int(user_id),))
+        row = c.fetchone()
+        conn.close()
+        if not row or int(row["ia"] or 0) != 1 or int(row["ib"] or 0) == 1:
+            return {k: False for k, _ in ADMIN_PERM_KEYS}
+        raw = str(row["admin_permissions"] or "").strip()
+        if raw:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                for k, _ in ADMIN_PERM_KEYS:
+                    if k in parsed:
+                        perms[k] = bool(parsed[k])
+    except Exception:
+        pass
+    return perms
+
+def has_admin_perm(user_id: int, perm: str) -> bool:
+    if is_super_admin(user_id):
+        return True
+    if not is_admin(user_id):
+        return False
+    return bool(get_admin_permissions(user_id).get(perm, False))
+
+def get_deposit_notify_admins() -> List[int]:
+    admins = [SUPER_ADMIN_ID]
+    try:
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT user_id, admin_permissions FROM users WHERE COALESCE(is_admin, 0) = 1 AND COALESCE(is_banned, 0) = 0")
+        rows = c.fetchall()
+        conn.close()
+        for r in rows:
+            uid = int(r["user_id"])
+            if uid == SUPER_ADMIN_ID:
+                continue
+            try:
+                p = json.loads(r["admin_permissions"] or "{}")
+            except Exception:
+                p = {}
+            if isinstance(p, dict) and p.get("approve_deposits") is True:
+                admins.append(uid)
+    except Exception:
+        pass
+    return admins
 
 # ------------------------------------------------------------------------------
 # 5. KEYBOARD LAYOUTS (Includes 🤖 AI Assistant Button)
@@ -4636,14 +4845,6 @@ def format_credentials_card(items: List[str], prod_name: str, cat_name: str) -> 
     return "\n".join(lines)
 
 
-async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if not user or not update.message or not update.message.text:
-        return
-    text = update.message.text
-    if not is_admin(user.id):
-        return
-    state, sdata = get_user_state(user.id)
 
 
 
@@ -5021,6 +5222,10 @@ async def profile_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await send_smart_bot_message(update.message, "my_profile", profile_text, reply_markup=inline_kb)
 
 async def buy_products_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user and is_user_banned(user.id):
+        await update.message.reply_text(get_ban_notice_text(user.id), parse_mode=ParseMode.HTML)
+        return
     conn = get_db()
     c = conn.cursor()
     c.execute("SELECT id, name FROM categories ORDER BY position ASC, id ASC")
@@ -5079,15 +5284,30 @@ async def support_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def deposit_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     db_user = get_or_create_user(user.id, user.full_name, user.username)
+    if is_user_banned(user.id):
+        await update.message.reply_text(get_ban_notice_text(user.id), parse_mode=ParseMode.HTML)
+        return
     min_man = float(get_setting("min_deposit_manual", "20.0"))
-    set_user_state(user.id, "WAITING_DEP_AMOUNT_MANUAL", {})
+    set_user_state(user.id, None)
+
+    p_methods = [m for m in get_payment_methods() if m.get("is_active", True)]
+    pm_rows = []
+    row_buf = []
+    for pm in p_methods:
+        row_buf.append(InlineKeyboardButton(f"{pm.get('icon', '💳')} {pm.get('name', 'Method')}", callback_data=f"usr_dep_method_{pm.get('id')}"))
+        if len(row_buf) == 2:
+            pm_rows.append(row_buf)
+            row_buf = []
+    if row_buf:
+        pm_rows.append(row_buf)
+    kb = colorize_markup(InlineKeyboardMarkup(pm_rows)) if pm_rows else None
 
     default_depm = (
         f"💳 <b>ডিপোজিট ব্যালেন্স (Send Money / Binance)</b>\n"
         f"─────────────────────────────\n"
         f"💰 বর্তমান ব্যালেন্স: <b>{db_user['balance_bdt']:.2f} BDT</b>\n"
         f"📌 সর্বনিম্ন ডিপোজিট: <b>{min_man:.0f} BDT</b>\n\n"
-        f"আপনি কত টাকা ডিপোজিট করতে চান? টাকার পরিমাণ লিখে পাঠান (যেমন: 50, 100, 500):"
+        f"👇 নিচের যেকোনো একটি <b>পেমেন্ট মেথড</b> সিলেক্ট করুন:"
     )
     text = render_custom_bot_message(
         "deposit_menu",
@@ -5097,7 +5317,7 @@ async def deposit_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYP
         min_deposit=f"{min_man:.0f}",
         shop_name=get_setting("shop_name", "CyberNest Market"),
     )
-    await send_smart_bot_message(update.message, "deposit_menu", text)
+    await send_smart_bot_message(update.message, "deposit_menu", text, reply_markup=kb)
 
 # ------------------------------------------------------------------------------
 # 8. INLINE CALLBACK QUERY DISPATCHER (Users, AI Assistant & Admin Nested Flow)
@@ -5447,51 +5667,46 @@ async def callback_query_handler(update: Update, context: ContextTypes.DEFAULT_T
             await query.edit_message_text(dm_txt, parse_mode=ParseMode.HTML, reply_markup=kb)
         return
 
+    if is_user_banned(user_id) and data.startswith(("cat_", "sub_", "prod_", "buy_", "usr_dep_", "calc_")):
+        try:
+            await query.answer("🚫 আপনার অ্যাকাউন্টটি ব্যান করা হয়েছে!", show_alert=True)
+        except Exception:
+            pass
+        await query.message.reply_text(get_ban_notice_text(user_id), parse_mode=ParseMode.HTML)
+        return
+
     if data.startswith("usr_dep_method_"):
         method_key = data[len("usr_dep_method_"):]
         mobj = find_payment_method(method_key)
         method = mobj.get("name", method_key) if mobj else method_key
-        num = mobj.get("account_number", "") if mobj else get_setting(f"{method.lower()}_number", "")
+        mid = mobj.get("id", method_key) if mobj else method_key
         steps = (mobj.get("steps") if mobj else None) or [{"id": "trx_id", "type": "text", "label": "Transaction ID (TrxID) লিখে পাঠান:"}]
+        min_man = float(get_setting("min_deposit_manual", "20.0"))
 
-        state, sdata = get_user_state(user_id)
-        amount = sdata.get("amount", 20.0)
-        sdata["method"] = method
-        sdata["method_id"] = mobj.get("id", method_key) if mobj else method_key
-        sdata["steps"] = steps
-        sdata["step_idx"] = 0
-        sdata["collected_steps"] = []
-        set_user_state(user_id, "WAITING_DEP_STEP", sdata)
+        set_user_state(user_id, "WAITING_DEP_AMOUNT_MANUAL", {
+            "method_id": mid,
+            "method": method,
+            "steps": steps,
+        })
 
-        step0_label = steps[0].get("label", "Transaction ID (TrxID) লিখে পাঠান:")
-        default_instr = (
-            f"{mobj.get('icon', '📱') if mobj else '📱'} <b>{method} পেমেন্ট নির্দেশিকা:</b>\n"
+        icon = mobj.get("icon", "💳") if mobj else "💳"
+        m_prompt = (mobj.get("method_prompt", "") if mobj else "").strip() or f"{icon} <b>{html.escape(method)}</b>"
+        a_prompt = (mobj.get("amount_prompt", "") if mobj else "").strip() or f"আপনি কত টাকা ডিপোজিট করতে চান তা লিখুন (সর্বনিম্ন ৳{min_man:.0f}):"
+        a_prompt = a_prompt.replace("{method}", str(method)).replace("{min}", f"{min_man:.0f}").replace("{name}", html.escape(query.from_user.full_name or ""))
+        m_prompt = m_prompt.replace("{method}", str(method)).replace("{min}", f"{min_man:.0f}").replace("{name}", html.escape(query.from_user.full_name or ""))
+
+        text = (
+            f"{m_prompt}\n"
             f"─────────────────────────────\n"
-            f"💰 ডিপোজিট পরিমাণ: <b>{amount:.2f} BDT</b>\n"
-            f"📌 পেমেন্ট নাম্বার / আইডি (ক্লিক করে কপি করুন):\n"
-            f"<code>{num}</code>\n\n"
-            f"📌 <b>ধাপ ১/{len(steps)}:</b> {html.escape(step0_label)}"
+            f"📌 সর্বনিম্ন ডিপোজিট: <b>{min_man:.0f} BDT</b>\n\n"
+            f"{a_prompt}"
         )
-        custom_instr = (mobj.get("instruction_msg", "") if mobj else "").strip()
-        if custom_instr:
-            rendered = custom_instr.replace("{method}", str(method)).replace("{amount}", f"{amount:.2f}").replace("{number}", str(num)).replace("{name}", html.escape(query.from_user.full_name or ""))
-            text = f"{rendered}\n\n📌 <b>ধাপ ১/{len(steps)}:</b> {html.escape(step0_label)}"
-        else:
-            text = render_custom_bot_message(
-                "deposit_instr",
-                default_instr,
-                method=method,
-                amount=f"{amount:.2f}",
-                number=num,
-                name=html.escape(query.from_user.full_name or ""),
-                shop_name=get_setting("shop_name", "CyberNest Market"),
-            )
-        if get_setting("msg_photo_deposit_instr", "").strip() or getattr(query.message, "photo", None):
+        if getattr(query.message, "photo", None):
             try:
                 await query.message.delete()
             except Exception:
                 pass
-            await send_smart_bot_message(query.message, "deposit_instr", text)
+            await send_smart_bot_message(query.message, "deposit_method", text)
         else:
             await query.edit_message_text(text, parse_mode=ParseMode.HTML)
         return
@@ -6392,7 +6607,7 @@ def process_binance_auto_deposit(user_id: int, trx_input: str, expected_bdt: flo
         conn.close()
         return {"ok": False, "fallback_manual": False, "already_used": True, "error": "এই Order ID / Transaction ID ইতিমধ্যেই ব্যবহার করা হয়েছে!"}
 
-    c.execute("UPDATE users SET balance = balance + ? WHERE user_id = ?", (bdt_amt, user_id))
+    c.execute("UPDATE users SET balance_bdt = balance_bdt + ? WHERE user_id = ?", (bdt_amt, user_id))
     c.execute(
         "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at) VALUES (?, 'Binance (Auto)', ?, ?, 'approved', ?)",
         (user_id, bdt_amt, canonical_tx, now_str),
@@ -6659,63 +6874,92 @@ def _temp_mail_read(token: str, mid: str) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"Read Error: {e}"}
 
-def build_admin_dashboard_markup(pend_dep: int, pend_ord: int) -> InlineKeyboardMarkup:
+def build_admin_dashboard_markup(pend_dep: int, pend_ord: int, user_id: int = SUPER_ADMIN_ID) -> InlineKeyboardMarkup:
     status_tx = "🟢 Auto Channel Sales: ON" if _AUTO_SALES_ACTIVE else "🔴 Auto Channel Sales: OFF"
-    return colorize_markup(InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("📥 Add Stock", callback_data="adm_stk_step1_cats"),
-            InlineKeyboardButton("🏷️ Manage Buttons & Prices", callback_data="adm_btn_step1_cats"),
-        ],
-        [
+    rows = []
+    r1 = []
+    if has_admin_perm(user_id, "manage_stock"):
+        r1.append(InlineKeyboardButton("📥 Add Stock", callback_data="adm_stk_step1_cats"))
+    if has_admin_perm(user_id, "manage_catalog"):
+        r1.append(InlineKeyboardButton("🏷️ Manage Buttons & Prices", callback_data="adm_btn_step1_cats"))
+    if r1:
+        rows.append(r1)
+    if has_admin_perm(user_id, "manage_catalog"):
+        rows.append([
             InlineKeyboardButton("🖼️ Manage Product Photos", callback_data="adm_pho_step1_cats"),
             InlineKeyboardButton("🖼️ Message Photo Manager", callback_data="adm_msg_photos"),
-        ],
-        [
-            InlineKeyboardButton("📝 Message Text Manager", callback_data="adm_msg_texts"),
-        ],
-        [
-            InlineKeyboardButton("💳 Payment Settings", callback_data="adm_pay_settings"),
-            InlineKeyboardButton(f"💳 Deposits ({pend_dep})", callback_data="adm_pending_deposits"),
-        ],
-        [
-            InlineKeyboardButton(f"🛡️ Orders ({pend_ord})", callback_data="adm_pending_orders"),
-            InlineKeyboardButton("👥 User Management", callback_data="adm_usr_list_0"),
-        ],
-        [
+        ])
+        rows.append([InlineKeyboardButton("📝 Message Text Manager", callback_data="adm_msg_texts")])
+    r_dep_ord = []
+    if has_admin_perm(user_id, "approve_deposits"):
+        r_dep_ord.append(InlineKeyboardButton(f"💳 Deposits ({pend_dep})", callback_data="adm_pending_deposits"))
+    if has_admin_perm(user_id, "manage_orders"):
+        r_dep_ord.append(InlineKeyboardButton(f"🛡️ Orders ({pend_ord})", callback_data="adm_pending_orders"))
+    if r_dep_ord:
+        rows.append(r_dep_ord)
+    r_usr_pay = []
+    if has_admin_perm(user_id, "manage_users"):
+        r_usr_pay.append(InlineKeyboardButton("👥 User Management", callback_data="adm_usr_list_0"))
+    if has_admin_perm(user_id, "manage_settings"):
+        r_usr_pay.append(InlineKeyboardButton("💳 Payment Settings", callback_data="adm_pay_settings"))
+    if r_usr_pay:
+        rows.append(r_usr_pay)
+    if is_super_admin(user_id):
+        rows.append([InlineKeyboardButton("👑 Admin & Permissions Manager", callback_data="adm_admins_list")])
+    if has_admin_perm(user_id, "manage_orders"):
+        rows.append([
             InlineKeyboardButton("📊 Shop Statistics", callback_data="adm_statistics"),
             InlineKeyboardButton("🧾 Check / Download Receipt", callback_data="adm_check_receipt"),
-        ],
-        [
-            InlineKeyboardButton("📢 Broadcast (with Button)", callback_data="adm_broadcast_start"),
-            InlineKeyboardButton(status_tx, callback_data="adm_toggle_autosales"),
-        ],
-        [
-            InlineKeyboardButton("⚡ Channel TX Manager", callback_data="adm_tx_manager"),
-            InlineKeyboardButton("🎟️ Promo / Coupon Manager", callback_data="adm_promo_mgr"),
-        ],
-        [
-            InlineKeyboardButton("📢 Force Join Manager", callback_data="adm_fj_mgr"),
-            InlineKeyboardButton("🎛️ Menu Layout Manager", callback_data="adm_menu_layout"),
-        ],
-        [
-            InlineKeyboardButton("🟢 PDF Receipt: ON" if get_setting("pdf_receipt_enabled", "1") == "1" else "🔴 PDF Receipt: OFF", callback_data="adm_toggle_pdf_receipt"),
-        ],
-        [
-            InlineKeyboardButton("🛠️ Admin Tools (Name/2FA/Mail)", callback_data="adm_gen_tools"),
-            InlineKeyboardButton("🔍 Live Checker (FB / IG)", callback_data="adm_live_checker"),
-        ],
-        [
-            InlineKeyboardButton("⚡ Bot ON/OFF & Timers", callback_data="adm_bot_ctrl"),
-            InlineKeyboardButton("🛡️ Warranty Claims", callback_data="adm_wclaims_0"),
-        ],
-        [
-            InlineKeyboardButton("🎨 Button Color Manager", callback_data="adm_btn_colors"),
-            InlineKeyboardButton("🔄 Factory Reset / Clear Data", callback_data="adm_factory_reset_warn"),
-        ],
-        [
-            make_inline_btn("❌ Close Admin Panel", style="danger", callback_data="adm_close_panel"),
-        ]
-    ]), group="admin_panel")
+        ])
+    if has_admin_perm(user_id, "manage_settings"):
+        rows.extend([
+            [
+                InlineKeyboardButton("📢 Broadcast (with Button)", callback_data="adm_broadcast_start"),
+                InlineKeyboardButton(status_tx, callback_data="adm_toggle_autosales"),
+            ],
+            [
+                InlineKeyboardButton("⚡ Channel TX Manager", callback_data="adm_tx_manager"),
+                InlineKeyboardButton("🎟️ Promo / Coupon Manager", callback_data="adm_promo_mgr"),
+            ],
+            [
+                InlineKeyboardButton("📢 Force Join Manager", callback_data="adm_fj_mgr"),
+                InlineKeyboardButton("🎛️ Menu Layout Manager", callback_data="adm_menu_layout"),
+            ],
+            [
+                InlineKeyboardButton("🟢 PDF Receipt: ON" if get_setting("pdf_receipt_enabled", "1") == "1" else "🔴 PDF Receipt: OFF", callback_data="adm_toggle_pdf_receipt"),
+            ],
+            [
+                InlineKeyboardButton("🛠️ Admin Tools (Name/2FA/Mail)", callback_data="adm_gen_tools"),
+                InlineKeyboardButton("🔍 Live Checker (FB / IG)", callback_data="adm_live_checker"),
+            ],
+            [
+                InlineKeyboardButton("⚡ Bot ON/OFF & Timers", callback_data="adm_bot_ctrl"),
+                InlineKeyboardButton("🛡️ Warranty Claims", callback_data="adm_wclaims_0"),
+            ],
+            [
+                InlineKeyboardButton("🎨 Button Color Manager", callback_data="adm_btn_colors"),
+                InlineKeyboardButton("🔄 Factory Reset / Clear Data", callback_data="adm_factory_reset_warn"),
+            ],
+        ])
+    rows.append([make_inline_btn("❌ Close Admin Panel", style="danger", callback_data="adm_close_panel")])
+    return colorize_markup(InlineKeyboardMarkup(rows), group="admin_panel")
+
+def _get_perm_for_adm_callback(data: str) -> str:
+    if data in ("adm_root", "adm_root_new", "adm_close_panel"):
+        return ""
+    if data.startswith(("adm_admins_", "adm_admin_", "adm_usr_togadm_", "adm_usr_perms_", "adm_usr_perm_tog_")):
+        return "__super__"
+    if data.startswith(("adm_pending_deposits", "adm_dep_")):
+        return "approve_deposits"
+    if data.startswith(("adm_pending_orders", "adm_ord_", "adm_statistics", "adm_check_receipt", "adm_wclaims_", "adm_wclaim_")):
+        return "manage_orders"
+    if data.startswith(("adm_stk_",)):
+        return "manage_stock"
+    if data.startswith(("adm_btn_step", "adm_pho_", "adm_msg_", "adm_prod_", "adm_cat_", "adm_sub_", "adm_edit_", "adm_add_prod", "adm_del_prod")):
+        return "manage_catalog"
+    if data.startswith(("adm_usr_",)):
+        return "manage_users"
+    return "manage_settings"
 
 async def admin_panel_menu_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
@@ -6730,18 +6974,32 @@ async def admin_panel_menu_handler(update: Update, context: ContextTypes.DEFAULT
     pend_ord = c.fetchone()["cnt"]
     conn.close()
 
+    role_lbl = "সুপার এডমিন" if is_super_admin(user_id) else "ডেলিগেটেড এডমিন"
     text = (
-        f"👑 <b>সুপার এডমিন কন্ট্রোল ড্যাশবোর্ড</b>\n"
+        f"👑 <b>{role_lbl} কন্ট্রোল ড্যাশবোর্ড</b>\n"
         f"─────────────────────────────\n"
-        f"সব কাজ নেস্টেড বাটন দিয়ে ৩-৪ ধাপে পরিচালনা করুন:\n\n"
+        f"সব কাজ নেস্টেড বাটন দিয়ে পরিচালনা করুন:\n\n"
         f"💳 পেন্ডিং ডিপোজিট: <b>{pend_dep}</b> টি\n"
         f"🛡️ পেন্ডিং ম্যানুয়াল অর্ডার: <b>{pend_ord}</b> টি"
     )
-    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=build_admin_dashboard_markup(pend_dep, pend_ord))
+    await update.message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=build_admin_dashboard_markup(pend_dep, pend_ord, user_id))
 
 async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT_TYPE):
     global _AUTO_SALES_ACTIVE
     user_id = query.from_user.id
+    _req_perm = _get_perm_for_adm_callback(data)
+    if _req_perm == "__super__" and not is_super_admin(user_id):
+        try:
+            await query.answer("🚫 শুধুমাত্র Super Admin এটি ব্যবহার করতে পারবেন!", show_alert=True)
+        except Exception:
+            pass
+        return
+    if _req_perm and _req_perm != "__super__" and not has_admin_perm(user_id, _req_perm):
+        try:
+            await query.answer(f"🚫 এই সেকশনে আপনার অনুমতি নেই! ({_req_perm})", show_alert=True)
+        except Exception:
+            pass
+        return
     if data == "adm_root_new":
         await admin_panel_menu_handler(type("Obj", (), {"effective_user": query.from_user, "message": query.message})(), context)
         return
@@ -7186,7 +7444,7 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
             f"💳 পেন্ডিং ডিপোজিট: <b>{pend_dep}</b> টি\n"
             f"🛡️ পেন্ডিং ম্যানুয়াল অর্ডার: <b>{pend_ord}</b> টি"
         )
-        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=build_admin_dashboard_markup(pend_dep, pend_ord))
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=build_admin_dashboard_markup(pend_dep, pend_ord, user_id))
         return
 
     # --- 🖼️ MESSAGE PHOTO MANAGER (ATTACH PHOTOS TO ANY BOT MESSAGE) ---
@@ -8142,30 +8400,152 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         return
 
     if data == "adm_pay_settings":
-        bkash = get_setting("bkash_number")
-        nagad = get_setting("nagad_number")
-        binance = get_setting("binance_id")
         rate = get_setting("usdt_rate", "125.0")
         min_man = get_setting("min_deposit_manual", "20.0")
-
+        methods = get_payment_methods()
+        lines_pm = []
+        kb_rows = []
+        for pm in methods:
+            st = "🟢" if pm.get("is_active", True) else "🔴"
+            md = "⚡Auto" if pm.get("mode") == "binance_auto" else "✋Manual"
+            lines_pm.append(f"{st} {pm.get('icon','💳')} <b>{html.escape(pm.get('name','Method'))}</b> ({md}) — <code>{html.escape(str(pm.get('account_number','')))}</code>")
+            kb_rows.append([InlineKeyboardButton(f"{st} {pm.get('icon','💳')} {pm.get('name','Method')} (Edit / Msgs / Steps)", callback_data=f"adm_pm_view_{pm.get('id')}")])
         text = (
-            f"💳 <b>পেমেন্ট সেটিংস:</b>\n"
+            f"💳 <b>পেমেন্ট মেথড ও মেসেজ সেটিংস:</b>\n"
             f"─────────────────────────────\n"
-            f"📱 <b>bKash:</b> <code>{bkash}</code>\n"
-            f"📱 <b>Nagad:</b> <code>{nagad}</code>\n"
-            f"💎 <b>Binance:</b> <code>{binance}</code>\n"
+            + "\n".join(lines_pm) + "\n\n"
             f"💰 <b>সর্বনিম্ন ডিপোজিট:</b> <b>{float(min_man):.0f} BDT</b>\n"
             f"💵 <b>USDT রেট:</b> 1 USDT = {rate} BDT"
         )
-        kb = colorize_markup(InlineKeyboardMarkup([
-            [InlineKeyboardButton("📱 Edit bKash Number", callback_data="adm_set_bkash")],
-            [InlineKeyboardButton("📱 Edit Nagad Number", callback_data="adm_set_nagad")],
-            [InlineKeyboardButton("💎 Edit Binance Info", callback_data="adm_set_binance")],
-            [InlineKeyboardButton("💰 Edit Min Deposit", callback_data="adm_set_mindep_manual")],
-            [InlineKeyboardButton("💵 Edit USDT Rate", callback_data="adm_set_rate")],
+        kb_rows.extend([
+            [InlineKeyboardButton("➕ Add New Payment Method", callback_data="adm_pm_add")],
+            [InlineKeyboardButton("💰 Edit Min Deposit", callback_data="adm_set_mindep_manual"), InlineKeyboardButton("💵 Edit USDT Rate", callback_data="adm_set_rate")],
             [InlineKeyboardButton("< Back to Dashboard", callback_data="adm_root")],
+        ])
+        await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb_rows)))
+        return
+
+    if data == "adm_pm_add":
+        set_user_state(user_id, "ADMIN_WAITING_PM_ADD", {})
+        await query.message.reply_text("➕ নতুন পেমেন্ট মেথডের নাম লিখুন (যেমন: <code>Rocket</code> বা <code>Upay</code>):", parse_mode=ParseMode.HTML)
+        return
+
+    if data.startswith("adm_pm_view_"):
+        mid = data[len("adm_pm_view_"):]
+        pm = find_payment_method(mid)
+        if not pm:
+            await query.answer("Method not found", show_alert=True)
+            return
+        st = "🟢 ON" if pm.get("is_active", True) else "🔴 OFF"
+        md = "⚡ Binance Auto" if pm.get("mode") == "binance_auto" else "✋ Manual"
+        steps = pm.get("steps") or []
+        text = (
+            f"{pm.get('icon','💳')} <b>{html.escape(pm.get('name',''))}</b> (<code>{html.escape(str(pm.get('id','')))}</code>)\n"
+            f"─────────────────────────────\n"
+            f"🔘 স্ট্যাটাস: <b>{st}</b> | মোড: <b>{md}</b>\n"
+            f"📌 নাম্বার/আইডি: <code>{html.escape(str(pm.get('account_number','')))}</code>\n"
+            f"💬 মেথড মেসেজ: <i>{html.escape(str(pm.get('method_prompt',''))[:70])}</i>\n"
+            f"💰 অ্যামাউন্ট মেসেজ: <i>{html.escape(str(pm.get('amount_prompt',''))[:70])}</i>\n"
+            f"📜 নির্দেশিকা: <i>{html.escape(str(pm.get('instruction_msg',''))[:70])}</i>\n"
+            f"🔢 ভেরিফিকেশন ধাপ: <b>{len(steps)}</b> টি"
+        )
+        kb = colorize_markup(InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"Status: {st}", callback_data=f"adm_pm_toggle_{pm['id']}"), InlineKeyboardButton(f"Mode: {md}", callback_data=f"adm_pm_mode_{pm['id']}")],
+            [InlineKeyboardButton("✏️ Edit Name", callback_data=f"adm_pm_edit_name_{pm['id']}"), InlineKeyboardButton("🎨 Edit Icon", callback_data=f"adm_pm_edit_icon_{pm['id']}")],
+            [InlineKeyboardButton("📌 Edit Number / Pay ID", callback_data=f"adm_pm_edit_account_number_{pm['id']}")],
+            [InlineKeyboardButton("💬 Edit Method Prompt", callback_data=f"adm_pm_edit_method_prompt_{pm['id']}"), InlineKeyboardButton("💰 Edit Amount Prompt", callback_data=f"adm_pm_edit_amount_prompt_{pm['id']}")],
+            [InlineKeyboardButton("📜 Edit Instruction Msg", callback_data=f"adm_pm_edit_instruction_msg_{pm['id']}"), InlineKeyboardButton("✅ Edit Success Msg", callback_data=f"adm_pm_edit_success_msg_{pm['id']}")],
+            [InlineKeyboardButton(f"🔢 Manage Steps ({len(steps)})", callback_data=f"adm_pm_steps_{pm['id']}")],
+            [InlineKeyboardButton("🗑️ Delete Method", callback_data=f"adm_pm_del_{pm['id']}")],
+            [InlineKeyboardButton("< Back to Payment Settings", callback_data="adm_pay_settings")],
         ]))
         await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if data.startswith("adm_pm_toggle_"):
+        mid = data[len("adm_pm_toggle_"):]
+        methods = get_payment_methods()
+        for m in methods:
+            if str(m.get("id")) == mid:
+                m["is_active"] = not bool(m.get("is_active", True))
+        save_payment_methods(methods)
+        await handle_admin_callbacks(query, f"adm_pm_view_{mid}", context)
+        return
+
+    if data.startswith("adm_pm_mode_"):
+        mid = data[len("adm_pm_mode_"):]
+        methods = get_payment_methods()
+        for m in methods:
+            if str(m.get("id")) == mid:
+                m["mode"] = "binance_auto" if m.get("mode") != "binance_auto" else "manual"
+        save_payment_methods(methods)
+        await handle_admin_callbacks(query, f"adm_pm_view_{mid}", context)
+        return
+
+    if data.startswith("adm_pm_del_"):
+        mid = data[len("adm_pm_del_"):]
+        methods = [m for m in get_payment_methods() if str(m.get("id")) != mid]
+        if not methods:
+            await query.answer("অন্তত ১টি পেমেন্ট মেথড থাকতে হবে!", show_alert=True)
+            return
+        save_payment_methods(methods)
+        await handle_admin_callbacks(query, "adm_pay_settings", context)
+        return
+
+    if data.startswith("adm_pm_steps_"):
+        mid = data[len("adm_pm_steps_"):]
+        pm = find_payment_method(mid)
+        if not pm:
+            return
+        steps = pm.get("steps") or []
+        slines = [f"{i+1}. [{'📸 Screenshot' if s.get('type')=='screenshot' else '✍️ Text'}] {html.escape(s.get('label',''))}" for i, s in enumerate(steps)]
+        kb = []
+        for i, s in enumerate(steps):
+            kb.append([InlineKeyboardButton(f"🗑️ Delete Step {i+1}: {s.get('label','')[:22]}", callback_data=f"adm_pm_sdel_{mid}_{i}")])
+        kb.append([InlineKeyboardButton("➕ Add Text Step", callback_data=f"adm_pm_sadd_txt_{mid}"), InlineKeyboardButton("📸 Add Screenshot Step", callback_data=f"adm_pm_sadd_ss_{mid}")])
+        kb.append([InlineKeyboardButton("< Back to Method", callback_data=f"adm_pm_view_{mid}")])
+        await query.edit_message_text(
+            f"🔢 <b>{html.escape(pm.get('name',''))} — ভেরিফিকেশন ধাপসমূহ:</b>\n─────────────────────────────\n" + ("\n".join(slines) if slines else "কোনো ধাপ নেই।"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=colorize_markup(InlineKeyboardMarkup(kb)),
+        )
+        return
+
+    if data.startswith("adm_pm_sdel_"):
+        rest = data[len("adm_pm_sdel_"):]
+        mid, idx_s = rest.rsplit("_", 1)
+        idx_i = int(idx_s)
+        methods = get_payment_methods()
+        for m in methods:
+            if str(m.get("id")) == mid:
+                st = list(m.get("steps") or [])
+                if 0 <= idx_i < len(st):
+                    st.pop(idx_i)
+                    m["steps"] = st
+        save_payment_methods(methods)
+        await handle_admin_callbacks(query, f"adm_pm_steps_{mid}", context)
+        return
+
+    if data.startswith("adm_pm_sadd_txt_") or data.startswith("adm_pm_sadd_ss_"):
+        is_ss = data.startswith("adm_pm_sadd_ss_")
+        mid = data[len("adm_pm_sadd_ss_" if is_ss else "adm_pm_sadd_txt_"):]
+        set_user_state(user_id, "ADMIN_WAITING_PM_STEP_LABEL", {"method_id": mid, "step_type": "screenshot" if is_ss else "text"})
+        await query.message.reply_text(f"{'📸' if is_ss else '✍️'} নতুন ধাপের প্রশ্ন/লেবেল লিখুন (যেমন: <code>আপনার সেন্ডার নাম্বার লিখুন:</code>):", parse_mode=ParseMode.HTML)
+        return
+
+    if data.startswith("adm_pm_edit_"):
+        rest = data[len("adm_pm_edit_"):]
+        field_opts = ("account_number", "method_prompt", "amount_prompt", "instruction_msg", "success_msg", "name", "icon")
+        matched_f = None
+        for fopt in field_opts:
+            if rest.startswith(fopt + "_"):
+                matched_f = fopt
+                mid = rest[len(fopt) + 1:]
+                break
+        if matched_f:
+            set_user_state(user_id, "ADMIN_WAITING_PM_FIELD", {"method_id": mid, "field": matched_f})
+            hint = " (Placeholder: {method}, {amount}, {number}, {name})" if matched_f in ("instruction_msg", "success_msg", "amount_prompt", "method_prompt") else ""
+            await query.message.reply_text(f"✏️ নতুন <b>{matched_f}</b> লিখুন{hint}:", parse_mode=ParseMode.HTML)
         return
 
     if data == "adm_set_mindep_manual":
@@ -8217,6 +8597,34 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         await query.edit_message_text(f"👥 <b>মোট ইউজার: {total_u} জন</b>", parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(kb)))
         return
 
+    if data == "adm_admins_list":
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT user_id, name, username, COALESCE(is_banned, 0) as is_banned FROM users WHERE COALESCE(is_admin, 0) = 1 ORDER BY user_id ASC")
+        adms = c.fetchall()
+        conn.close()
+        kb_rows = []
+        lines_a = []
+        for a in adms:
+            aid = int(a["user_id"])
+            tag = "👑 Super Admin" if aid == SUPER_ADMIN_ID else ("🚫 Banned" if int(a["is_banned"] or 0) == 1 else "🛡️ Admin")
+            lines_a.append(f"• {html.escape(a['name'] or 'User')} (<code>{aid}</code>) — {tag}")
+            if aid != SUPER_ADMIN_ID:
+                kb_rows.append([InlineKeyboardButton(f"⚙️ {(a['name'] or str(aid))[:18]} (Permissions)", callback_data=f"adm_usr_perms_{aid}")])
+        kb_rows.append([InlineKeyboardButton("➕ Add Admin by User ID", callback_data="adm_admin_add_prompt")])
+        kb_rows.append([InlineKeyboardButton("< Back to Dashboard", callback_data="adm_root")])
+        await query.edit_message_text(
+            "👑 <b>Admin & Permission Manager</b>\n─────────────────────────────\n" + ("\n".join(lines_a) if lines_a else "No admins"),
+            parse_mode=ParseMode.HTML,
+            reply_markup=colorize_markup(InlineKeyboardMarkup(kb_rows)),
+        )
+        return
+
+    if data == "adm_admin_add_prompt":
+        set_user_state(user_id, "ADMIN_WAITING_ADD_ADMIN_UID", {})
+        await query.message.reply_text("👑 যাকে এডমিন বানাতে চান তার Telegram <b>User ID</b> লিখে পাঠান:", parse_mode=ParseMode.HTML)
+        return
+
     if data.startswith("adm_usr_view_"):
         target_uid = int(data.split("_")[3])
         conn = get_db()
@@ -8226,13 +8634,93 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
         conn.close()
         if not u:
             return
-        info = f"👤 <b>{u['name']}</b>\n🆔 ID: <code>{u['user_id']}</code>\n💰 ব্যালেন্স: <b>{u['balance_bdt']:.2f} BDT</b>"
-        ukb = colorize_markup(InlineKeyboardMarkup([
+        is_ban = int(u.get("is_banned", 0) if isinstance(u, dict) else (u["is_banned"] if "is_banned" in u.keys() else 0)) == 1
+        is_adm_u = (int(u["is_admin"] or 0) == 1) or (target_uid == SUPER_ADMIN_ID)
+        st_lbl = "🚫 BANNED" if is_ban else "🟢 Active"
+        role_lbl = "👑 Super Admin" if target_uid == SUPER_ADMIN_ID else ("🛡️ Admin" if is_adm_u else "👤 User")
+        info = (
+            f"👤 <b>{html.escape(u['name'] or 'User')}</b>\n"
+            f"🆔 ID: <code>{u['user_id']}</code>\n"
+            f"🎭 রোল: <b>{role_lbl}</b> | স্ট্যাটাস: <b>{st_lbl}</b>\n"
+            f"💰 ব্যালেন্স: <b>{u['balance_bdt']:.2f} BDT</b>"
+        )
+        rows_u = [
             [InlineKeyboardButton("➕ Add Balance", callback_data=f"adm_usr_addbal_{u['user_id']}"), InlineKeyboardButton("➖ Deduct Balance", callback_data=f"adm_usr_dedbal_{u['user_id']}")],
-            [InlineKeyboardButton("💬 Direct Message", url=f"tg://user?id={u['user_id']}")],
-            [InlineKeyboardButton("< Back", callback_data="adm_usr_list_0")],
-        ]))
-        await query.edit_message_text(info, parse_mode=ParseMode.HTML, reply_markup=ukb)
+        ]
+        if target_uid != SUPER_ADMIN_ID:
+            rows_u.append([InlineKeyboardButton("✅ Unban User" if is_ban else "🚫 Ban User", callback_data=f"adm_usr_ban_{u['user_id']}")])
+            if is_super_admin(user_id):
+                adm_row = [InlineKeyboardButton("🔻 Remove Admin" if is_adm_u else "👑 Make Admin", callback_data=f"adm_usr_togadm_{u['user_id']}")]
+                if is_adm_u:
+                    adm_row.append(InlineKeyboardButton("🔐 Permissions", callback_data=f"adm_usr_perms_{u['user_id']}"))
+                rows_u.append(adm_row)
+        rows_u.append([InlineKeyboardButton("💬 Direct Message", url=f"tg://user?id={u['user_id']}")])
+        rows_u.append([InlineKeyboardButton("< Back", callback_data="adm_usr_list_0")])
+        await query.edit_message_text(info, parse_mode=ParseMode.HTML, reply_markup=colorize_markup(InlineKeyboardMarkup(rows_u)))
+        return
+
+    if data.startswith("adm_usr_ban_"):
+        target_uid = int(data.split("_")[3])
+        if target_uid == SUPER_ADMIN_ID:
+            return
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COALESCE(is_banned, 0) as ib FROM users WHERE user_id = ?", (target_uid,))
+        r = c.fetchone()
+        if r:
+            nb = 0 if int(r["ib"] or 0) == 1 else 1
+            c.execute("UPDATE users SET is_banned = ? WHERE user_id = ?", (nb, target_uid))
+            conn.commit()
+        conn.close()
+        await handle_admin_callbacks(query, f"adm_usr_view_{target_uid}", context)
+        return
+
+    if data.startswith("adm_usr_togadm_"):
+        target_uid = int(data.split("_")[3])
+        if target_uid == SUPER_ADMIN_ID:
+            return
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT COALESCE(is_admin, 0) as ia FROM users WHERE user_id = ?", (target_uid,))
+        r = c.fetchone()
+        if r:
+            na = 0 if int(r["ia"] or 0) == 1 else 1
+            c.execute("UPDATE users SET is_admin = ?, admin_permissions = COALESCE(NULLIF(admin_permissions, ''), ?) WHERE user_id = ?",
+                      (na, json.dumps(DEFAULT_DELEGATED_PERMS), target_uid))
+            conn.commit()
+        conn.close()
+        await handle_admin_callbacks(query, f"adm_usr_view_{target_uid}", context)
+        return
+
+    if data.startswith("adm_usr_perms_"):
+        target_uid = int(data.split("_")[3])
+        if target_uid == SUPER_ADMIN_ID:
+            return
+        perms = get_admin_permissions(target_uid)
+        kb_p = []
+        for pk, plbl in ADMIN_PERM_KEYS:
+            on_off = "🟢 ON" if perms.get(pk) else "🔴 OFF"
+            kb_p.append([InlineKeyboardButton(f"{on_off} | {plbl}", callback_data=f"adm_usr_perm_tog_{target_uid}_{pk}")])
+        kb_p.append([InlineKeyboardButton("< Back to User", callback_data=f"adm_usr_view_{target_uid}"), InlineKeyboardButton("👑 Admins", callback_data="adm_admins_list")])
+        await query.edit_message_text(
+            f"🔐 <b>Admin Permissions (<code>{target_uid}</code>)</b>\n─────────────────────────────\nযেকোনো পারমিশন ON/OFF করতে ট্যাপ করুন:",
+            parse_mode=ParseMode.HTML,
+            reply_markup=colorize_markup(InlineKeyboardMarkup(kb_p)),
+        )
+        return
+
+    if data.startswith("adm_usr_perm_tog_"):
+        rest = data[len("adm_usr_perm_tog_"):]
+        target_uid_s, pk = rest.split("_", 1)
+        target_uid = int(target_uid_s)
+        perms = get_admin_permissions(target_uid)
+        perms[pk] = not bool(perms.get(pk, False))
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("UPDATE users SET admin_permissions = ? WHERE user_id = ?", (json.dumps(perms), target_uid))
+        conn.commit()
+        conn.close()
+        await handle_admin_callbacks(query, f"adm_usr_perms_{target_uid}", context)
         return
 
     if data.startswith("adm_usr_addbal_"):
@@ -8488,10 +8976,101 @@ async def handle_admin_callbacks(query, data: str, context: ContextTypes.DEFAULT
 # ------------------------------------------------------------------------------
 # 11. TEXT, PHOTO & DOCUMENT ROUTER (STATE MACHINE)
 # ------------------------------------------------------------------------------
+async def _finalize_bot_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE, user, sdata: dict):
+    method = sdata.get("method", "Manual")
+    method_id = sdata.get("method_id", method)
+    mobj = find_payment_method(method_id or method)
+    is_binance_auto = (mobj.get("mode") == "binance_auto") or (not mobj and str(method).strip().lower() == "binance")
+    amount = float(sdata.get("amount", 20.0) or 20.0)
+    collected = sdata.get("collected_steps", [])
+    txt_vals = [str(x.get("value", "")).strip() for x in collected if x.get("type") != "screenshot" and str(x.get("value", "")).strip()]
+    photos = [str(x.get("value", "")).strip() for x in collected if x.get("type") == "screenshot" and str(x.get("value", "")).strip()]
+    trx = " | ".join(txt_vals) if txt_vals else ("Screenshot Attached" if photos else "")
+
+    if is_binance_auto:
+        bres = process_binance_auto_deposit(user.id, trx, amount)
+        if bres.get("auto_approved"):
+            set_user_state(user.id, None)
+            bdt_val = bres["bdt_amount"]
+            u_amt = bres["usdt_amount"]
+            curr = bres["currency"]
+            ctx_id = bres["tx_id"]
+            add_notification(user.id, "✅ Binance Auto-Deposit Approved", f"+৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) credited automatically! TxID: {ctx_id}")
+            await update.message.reply_text(
+                f"✅ <b>Binance পেমেন্ট অটোমেটিক ভেরিফাইড!</b>\n\n"
+                f"💎 পরিমাণ: <b>{u_amt:.4f} {curr}</b>\n"
+                f"💰 ব্যালেন্সে যোগ হয়েছে: <b>৳{bdt_val:.2f} BDT</b>\n"
+                f"🔑 TxID: <code>{ctx_id}</code>",
+                parse_mode=ParseMode.HTML,
+            )
+            for _adm_id in get_deposit_notify_admins():
+                try:
+                    await context.bot.send_message(
+                        chat_id=_adm_id,
+                        text=f"⚡ <b>Binance Auto-Deposit Credited!</b>\n👤 {html.escape(user.full_name)} (<code>{user.id}</code>)\n💎 {u_amt:.4f} {curr} (৳{bdt_val:.2f} BDT)\n🔑 TxID: <code>{ctx_id}</code>",
+                        parse_mode=ParseMode.HTML,
+                    )
+                except Exception:
+                    pass
+            return
+        elif not bres.get("fallback_manual"):
+            sdata["step_idx"] = max(0, len(sdata.get("steps", [])) - 1)
+            if sdata.get("collected_steps"):
+                sdata["collected_steps"] = sdata["collected_steps"][:-1]
+            set_user_state(user.id, "WAITING_DEP_STEP", sdata)
+            await update.message.reply_text(
+                f"❌ <b>ভেরিফিকেশন ব্যর্থ হয়েছে:</b> {html.escape(bres.get('error', 'Invalid ID'))}\n\n"
+                f"সঠিক Binance Pay Order ID / Transaction ID আবার পাঠান (বা Cancel করতে /start দিন):",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
+    conn = get_db()
+    c = conn.cursor()
+    c.execute(
+        "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at, steps_json) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
+        (user.id, method, amount, trx, now_str, json.dumps(collected, ensure_ascii=False)),
+    )
+    dep_id = c.lastrowid
+    conn.commit()
+    conn.close()
+    set_user_state(user.id, None)
+    add_notification(user.id, "💳 Deposit Submitted", f"{method} {amount:.2f} BDT (TrxID: {trx}) is pending approval.")
+
+    custom_succ = (mobj.get("success_msg", "") if mobj else "").strip()
+    if custom_succ:
+        succ_txt = custom_succ.replace("{method}", str(method)).replace("{amount}", f"{amount:.2f}").replace("{trx}", html.escape(trx))
+    else:
+        succ_txt = f"✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>\n\n💳 মেথড: <b>{html.escape(method)}</b>\n💰 পরিমাণ: <b>{amount:.2f} BDT</b>\n🔢 TrxID: <code>{html.escape(trx)}</code>"
+    await update.message.reply_text(succ_txt, parse_mode=ParseMode.HTML)
+
+    adm_kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("✅ Approve", callback_data=f"adm_dep_approve_{dep_id}"), InlineKeyboardButton("❌ Reject", callback_data=f"adm_dep_reject_{dep_id}")]]))
+    step_lines = "\n".join([f"• <b>{html.escape(x.get('label',''))}:</b> <code>{html.escape('[Screenshot]' if x.get('type')=='screenshot' else str(x.get('value','')))}</code>" for x in collected])
+    adm_cap = f"🔔 <b>নতুন ডিপোজিট রিকোয়েস্ট</b>\n👤 {html.escape(user.full_name)} (<code>{user.id}</code>)\n📱 {html.escape(method)} | 💰 {amount:.2f} BDT\n🔢 TrxID: <code>{html.escape(trx)}</code>" + (f"\n\n{step_lines}" if step_lines else "")
+    for _adm_id in get_deposit_notify_admins():
+        try:
+            if photos:
+                sent_dep = await context.bot.send_photo(chat_id=_adm_id, photo=photos[0], caption=adm_cap[:1020], parse_mode=ParseMode.HTML, reply_markup=adm_kb)
+                for extra_p in photos[1:]:
+                    await context.bot.send_photo(chat_id=_adm_id, photo=extra_p, caption=f"📸 Extra Screenshot (Deposit #{dep_id})")
+            else:
+                sent_dep = await context.bot.send_message(chat_id=_adm_id, text=adm_cap, parse_mode=ParseMode.HTML, reply_markup=adm_kb)
+            if _adm_id == SUPER_ADMIN_ID:
+                _cd = get_db()
+                _cd.cursor().execute("UPDATE deposits SET admin_msg_id = ? WHERE id = ?", (sent_dep.message_id, dep_id))
+                _cd.commit()
+                _cd.close()
+        except Exception:
+            pass
+
 async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     text = update.message.text.strip()
     state, sdata = get_user_state(user.id)
+    if is_user_banned(user.id) and (text in ("🛍️ Buy Products", "💳 Deposit") or state in ("WAITING_DEP_AMOUNT_MANUAL", "WAITING_DEP_STEP", "WAITING_DEP_TRX", "WAITING_CUSTOM_QTY", "WAITING_CALC_CUSTOM_QTY")):
+        await update.message.reply_text(get_ban_notice_text(user.id), parse_mode=ParseMode.HTML)
+        return
 
     _btn_dispatch = {
         "🛍️ Buy Products": ("buy", buy_products_menu_handler, True),
@@ -8578,6 +9157,49 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             await update.message.reply_text("দয়া করে সঠিক সংখ্যায় টাকার পরিমাণ লিখুন:")
             return
 
+        method_id = sdata.get("method_id")
+        if method_id:
+            mobj = find_payment_method(method_id)
+            method = mobj.get("name", sdata.get("method", method_id)) if mobj else sdata.get("method", method_id)
+            num = mobj.get("account_number", "") if mobj else get_setting(f"{method.lower()}_number", "")
+            steps = (mobj.get("steps") if mobj else None) or sdata.get("steps") or [{"id": "trx_id", "type": "text", "label": "Transaction ID (TrxID) লিখে পাঠান:"}]
+            sdata.update({
+                "amount": amt,
+                "method": method,
+                "method_id": mobj.get("id", method_id) if mobj else method_id,
+                "steps": steps,
+                "step_idx": 0,
+                "collected_steps": [],
+            })
+            set_user_state(user.id, "WAITING_DEP_STEP", sdata)
+            step0 = steps[0]
+            step0_label = step0.get("label", "Transaction ID (TrxID) লিখে পাঠান:")
+            ico0 = "📸" if step0.get("type") == "screenshot" else "📌"
+            custom_instr = (mobj.get("instruction_msg", "") if mobj else "").strip()
+            if custom_instr:
+                rendered = custom_instr.replace("{method}", str(method)).replace("{amount}", f"{amt:.2f}").replace("{number}", str(num)).replace("{name}", html.escape(user.full_name or ""))
+                instr_txt = f"{rendered}\n\n{ico0} <b>ধাপ ১/{len(steps)}:</b> {html.escape(step0_label)}"
+            else:
+                default_instr = (
+                    f"{mobj.get('icon', '📱') if mobj else '📱'} <b>{html.escape(method)} পেমেন্ট নির্দেশিকা:</b>\n"
+                    f"─────────────────────────────\n"
+                    f"💰 ডিপোজিট পরিমাণ: <b>{amt:.2f} BDT</b>\n"
+                    f"📌 পেমেন্ট নাম্বার / আইডি (ক্লিক করে কপি করুন):\n"
+                    f"<code>{html.escape(str(num))}</code>\n\n"
+                    f"{ico0} <b>ধাপ ১/{len(steps)}:</b> {html.escape(step0_label)}"
+                )
+                instr_txt = render_custom_bot_message(
+                    "deposit_instr",
+                    default_instr,
+                    method=method,
+                    amount=f"{amt:.2f}",
+                    number=num,
+                    name=html.escape(user.full_name or ""),
+                    shop_name=get_setting("shop_name", "CyberNest Market"),
+                )
+            await send_smart_bot_message(update.message, "deposit_instr", instr_txt)
+            return
+
         set_user_state(user.id, "WAITING_DEP_TRX", {"amount": amt})
         p_methods = [m for m in get_payment_methods() if m.get("is_active", True)]
         pm_rows = []
@@ -8604,89 +9226,6 @@ async def text_message_handler(update: Update, context: ContextTypes.DEFAULT_TYP
             reply_markup=kb,
         )
         return
-
-
-async def _finalize_bot_deposit(update: Update, context: ContextTypes.DEFAULT_TYPE, user, sdata: dict):
-    method = sdata.get("method", "Manual")
-    method_id = sdata.get("method_id", method)
-    mobj = find_payment_method(method_id or method)
-    is_binance_auto = (mobj.get("mode") == "binance_auto") or (not mobj and str(method).strip().lower() == "binance")
-    amount = float(sdata.get("amount", 20.0) or 20.0)
-    collected = sdata.get("collected_steps", [])
-    txt_vals = [str(x.get("value", "")).strip() for x in collected if x.get("type") != "screenshot" and str(x.get("value", "")).strip()]
-    photos = [str(x.get("value", "")).strip() for x in collected if x.get("type") == "screenshot" and str(x.get("value", "")).strip()]
-    trx = " | ".join(txt_vals) if txt_vals else ("Screenshot Attached" if photos else "")
-
-    if is_binance_auto:
-        bres = process_binance_auto_deposit(user.id, trx, amount)
-        if bres.get("auto_approved"):
-            set_user_state(user.id, None)
-            bdt_val = bres["bdt_amount"]
-            u_amt = bres["usdt_amount"]
-            curr = bres["currency"]
-            ctx_id = bres["tx_id"]
-            add_notification(user.id, "✅ Binance Auto-Deposit Approved", f"+৳{bdt_val:.2f} BDT ({u_amt:.2f} {curr}) credited automatically! TxID: {ctx_id}")
-            await update.message.reply_text(
-                f"✅ <b>Binance পেমেন্ট অটোমেটিক ভেরিফাইড!</b>\n\n"
-                f"💎 পরিমাণ: <b>{u_amt:.4f} {curr}</b>\n"
-                f"💰 ব্যালেন্সে যোগ হয়েছে: <b>৳{bdt_val:.2f} BDT</b>\n"
-                f"🔑 TxID: <code>{ctx_id}</code>",
-                parse_mode=ParseMode.HTML,
-            )
-            try:
-                await context.bot.send_message(
-                    chat_id=SUPER_ADMIN_ID,
-                    text=f"⚡ <b>Binance Auto-Deposit Credited!</b>\n👤 {html.escape(user.full_name)} (<code>{user.id}</code>)\n💎 {u_amt:.4f} {curr} (৳{bdt_val:.2f} BDT)\n🔑 TxID: <code>{ctx_id}</code>",
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
-            return
-        sdata["step_idx"] = max(0, len(sdata.get("steps", [])) - 1)
-        if sdata.get("collected_steps"):
-            sdata["collected_steps"] = sdata["collected_steps"][:-1]
-        set_user_state(user.id, "WAITING_DEP_STEP", sdata)
-        await update.message.reply_text(
-            f"❌ <b>ভেরিফিকেশন ব্যর্থ হয়েছে:</b> {html.escape(bres.get('error', 'Invalid ID'))}\n\n"
-            f"সঠিক Binance Pay Order ID / Transaction ID আবার পাঠান (বা Cancel করতে /start দিন):",
-            parse_mode=ParseMode.HTML,
-        )
-        return
-
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p")
-    conn = get_db()
-    c = conn.cursor()
-    c.execute(
-        "INSERT INTO deposits (user_id, method, amount, trx_id, status, created_at, steps_json) VALUES (?, ?, ?, ?, 'pending', ?, ?)",
-        (user.id, method, amount, trx, now_str, json.dumps(collected, ensure_ascii=False)),
-    )
-    dep_id = c.lastrowid
-    conn.commit()
-    conn.close()
-    set_user_state(user.id, None)
-    add_notification(user.id, "💳 Deposit Submitted", f"{method} {amount:.2f} BDT (TrxID: {trx}) is pending approval.")
-
-    custom_succ = (mobj.get("success_msg", "") if mobj else "").strip()
-    if custom_succ:
-        succ_txt = custom_succ.replace("{method}", str(method)).replace("{amount}", f"{amount:.2f}").replace("{trx}", html.escape(trx))
-    else:
-        succ_txt = f"✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>\n\n💳 মেথড: <b>{html.escape(method)}</b>\n💰 পরিমাণ: <b>{amount:.2f} BDT</b>\n🔢 TrxID: <code>{html.escape(trx)}</code>"
-    await update.message.reply_text(succ_txt, parse_mode=ParseMode.HTML)
-
-    adm_kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("✅ Approve", callback_data=f"adm_dep_approve_{dep_id}"), InlineKeyboardButton("❌ Reject", callback_data=f"adm_dep_reject_{dep_id}")]]))
-    step_lines = "\n".join([f"• <b>{html.escape(x.get('label',''))}:</b> <code>{html.escape('[Screenshot]' if x.get('type')=='screenshot' else str(x.get('value','')))}</code>" for x in collected])
-    adm_cap = f"🔔 <b>নতুন ডিপোজিট রিকোয়েস্ট</b>\n👤 {html.escape(user.full_name)} (<code>{user.id}</code>)\n📱 {html.escape(method)} | 💰 {amount:.2f} BDT\n🔢 TrxID: <code>{html.escape(trx)}</code>" + (f"\n\n{step_lines}" if step_lines else "")
-    try:
-        if photos:
-            sent_dep = await context.bot.send_photo(chat_id=SUPER_ADMIN_ID, photo=photos[0], caption=adm_cap[:1020], parse_mode=ParseMode.HTML, reply_markup=adm_kb)
-        else:
-            sent_dep = await context.bot.send_message(chat_id=SUPER_ADMIN_ID, text=adm_cap, parse_mode=ParseMode.HTML, reply_markup=adm_kb)
-        _cd = get_db()
-        _cd.cursor().execute("UPDATE deposits SET admin_msg_id = ? WHERE id = ?", (sent_dep.message_id, dep_id))
-        _cd.commit()
-        _cd.close()
-    except Exception:
-        pass
 
     if state == "WAITING_DEP_STEP":
         steps = sdata.get("steps") or [{"type": "text", "label": "Transaction ID (TrxID):"}]
@@ -9714,6 +10253,90 @@ async def _finalize_bot_deposit(update: Update, context: ContextTypes.DEFAULT_TY
         conn.close()
         set_user_state(user.id, None)
         await update.message.reply_text("✅ Force Join তথ্য আপডেট হয়েছে!")
+        return
+
+    if state == "ADMIN_WAITING_PM_ADD":
+        pname = text.strip()
+        if not pname:
+            await update.message.reply_text("❌ সঠিক নাম লিখুন:")
+            return
+        pid = re.sub(r"[^a-z0-9_]+", "_", pname.lower()).strip("_") or f"m_{int(time.time())}"
+        methods = get_payment_methods()
+        if any(str(m.get("id")) == pid for m in methods):
+            pid = f"{pid}_{int(time.time())%1000}"
+        methods.append({
+            "id": pid,
+            "name": pname,
+            "icon": "💳",
+            "subtitle": "Send Money",
+            "color_grad": "linear-gradient(135deg,#3b82f6,#1d4ed8)",
+            "account_number": "017xxxxxxxx",
+            "mode": "manual",
+            "is_active": True,
+            "method_prompt": f"💳 {pname} Send Money",
+            "amount_prompt": "আপনি কত টাকা ডিপোজিট করতে চান তা লিখুন (সর্বনিম্ন ৳{min}):",
+            "instruction_msg": "💳 <b>{method} পেমেন্ট নির্দেশিকা:</b>\n─────────────────────────\n💰 ডিপোজিট পরিমাণ: <b>{amount} BDT</b>\n📌 পেমেন্ট নাম্বার (ক্লিক করে কপি করুন):\n<code>{number}</code>\n\n⚠️ <i>উপরের নাম্বারে {amount} BDT পাঠানোর পর নিচের ধাপগুলো সম্পন্ন করুন:</i>",
+            "success_msg": "✅ <b>ডিপোজিট রিকোয়েস্ট সাবমিটেড!</b>\nমেথড: <b>{method}</b> | পরিমাণ: <b>{amount} BDT</b>",
+            "steps": [{"id": "trx_id", "type": "text", "label": "Transaction ID (TrxID) লিখে পাঠান:"}],
+        })
+        save_payment_methods(methods)
+        set_user_state(user.id, None)
+        kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("⚙️ Configure Method Now", callback_data=f"adm_pm_view_{pid}")]]))
+        await update.message.reply_text(f"✅ নতুন মেথড <b>{html.escape(pname)}</b> তৈরি হয়েছে!", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if state == "ADMIN_WAITING_PM_FIELD":
+        mid = sdata.get("method_id")
+        fld = sdata.get("field")
+        methods = get_payment_methods()
+        for m in methods:
+            if str(m.get("id")) == mid and fld:
+                m[fld] = text.strip()
+        save_payment_methods(methods)
+        set_user_state(user.id, None)
+        kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("< Back to Method", callback_data=f"adm_pm_view_{mid}")]]))
+        await update.message.reply_text(f"✅ <b>{html.escape(str(fld))}</b> সফলভাবে আপডেট হয়েছে!", parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+
+    if state == "ADMIN_WAITING_PM_STEP_LABEL":
+        mid = sdata.get("method_id")
+        stype = sdata.get("step_type", "text")
+        methods = get_payment_methods()
+        for m in methods:
+            if str(m.get("id")) == mid:
+                st = list(m.get("steps") or [])
+                st.append({"id": f"step_{len(st)+1}_{int(time.time())%1000}", "type": stype, "label": text.strip()})
+                m["steps"] = st
+        save_payment_methods(methods)
+        set_user_state(user.id, None)
+        kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("< Back to Steps", callback_data=f"adm_pm_steps_{mid}")]]))
+        await update.message.reply_text("✅ নতুন ভেরিফিকেশন ধাপ যুক্ত হয়েছে!", reply_markup=kb)
+        return
+
+    if state == "ADMIN_WAITING_ADD_ADMIN_UID":
+        if not is_super_admin(user.id):
+            set_user_state(user.id, None)
+            return
+        try:
+            target_uid = int(text.strip())
+        except Exception:
+            await update.message.reply_text("❌ সঠিক সংখ্যার Telegram User ID লিখুন:")
+            return
+        conn = get_db()
+        c = conn.cursor()
+        c.execute("SELECT user_id, name FROM users WHERE user_id = ?", (target_uid,))
+        r = c.fetchone()
+        if not r:
+            conn.close()
+            await update.message.reply_text("❌ এই User ID বটে রেজিস্টার্ড নয়। ইউজারকে আগে বটে /start দিতে বলুন।")
+            return
+        c.execute("UPDATE users SET is_admin = 1, admin_permissions = COALESCE(NULLIF(admin_permissions, ''), ?) WHERE user_id = ?",
+                  (json.dumps(DEFAULT_DELEGATED_PERMS), target_uid))
+        conn.commit()
+        conn.close()
+        set_user_state(user.id, None)
+        kb = colorize_markup(InlineKeyboardMarkup([[InlineKeyboardButton("🔐 Set Permissions", callback_data=f"adm_usr_perms_{target_uid}")]]))
+        await update.message.reply_text(f"✅ <b>{html.escape(r['name'] or str(target_uid))}</b> (<code>{target_uid}</code>) এখন Admin!", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
 
 async def photo_message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
